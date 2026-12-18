@@ -1,0 +1,29 @@
+{
+  "kind": "layered",
+  "title": "Tablekeeper Stage 1 — single-container HTTP service",
+  "layers": [
+    { "id": "clients", "title": "Clients", "items": [
+      { "id": "harness_client", "label": "Harness / diners (HTTP JSON)" }
+    ] },
+    { "id": "http_layer", "title": "HTTP layer (ThreadingHTTPServer, 0.0.0.0:$PORT)", "items": [
+      { "id": "router", "label": "Router + JSON parsing + error envelope" },
+      { "id": "auth_mw", "label": "Bearer token auth" },
+      { "id": "idem_mw", "label": "Idempotency resolver (user, path, key)" }
+    ] },
+    { "id": "domain", "title": "Domain logic (pure functions)", "items": [
+      { "id": "time_svc", "label": "Local time resolution (zoneinfo, DST rules)" },
+      { "id": "avail_svc", "label": "Availability / slot grid" },
+      { "id": "booking_svc", "label": "Create / cancel / amend / batch moves" },
+      { "id": "auth_svc", "label": "Signup / login (scrypt)" },
+      { "id": "snapshot_svc", "label": "Reset / export / import" }
+    ] },
+    { "id": "state", "title": "State (in-memory, one global lock)", "items": [
+      { "id": "store", "label": "Store: users, tokens, restaurants, reservations, idempotency receipts" }
+    ] }
+  ],
+  "flows": [
+    { "from": "clients", "to": "http_layer", "label": "HTTP/1.1 JSON" },
+    { "from": "http_layer", "to": "domain", "label": "validated request" },
+    { "from": "domain", "to": "state", "label": "read/write under lock (check+commit atomic)" }
+  ]
+}
