@@ -536,6 +536,59 @@ class TestDST(Base):
         self.assertEqual(status, 201)
         self.assertIn("T02:00", body["ends_at"])
 
+    def test_absolute_end_after_close_on_spring_forward_matches_availability(self):
+        sun = restaurant("r_sun", timezone="Europe/Berlin",
+                         opening_hours=[{"weekday": "sun", "opens": "00:00",
+                                         "closes": "03:30"}])
+        call("POST", "/_test/reset", body=fixture(restaurants=[sun]))
+        ada = self.login(ADA["email"])
+        _, avail = call("GET", "/availability", params={
+            "restaurant_id": "r_sun", "date": "2026-03-29", "party_size": "1"})
+        times = [s["starts_at_local"].split("T")[1] for s in avail["slots"]]
+        self.assertEqual(times, ["00:00", "00:30", "01:00"])
+
+        def post(sl):
+            return call("POST", "/reservations", token=ada, key=new_key(), body={
+                "restaurant_id": "r_sun", "table_id": "t_2",
+                "starts_at_local": sl, "party_size": 1})
+
+        self.assertError(post("2026-03-29T01:30"), 422, "outside_opening_hours")
+        status, created = post("2027-03-28T00:30")
+        self.assertEqual(status, 201)
+        ref = created["reference"]
+        self.assertError(call("PATCH", f"/reservations/{ref}", token=ada,
+                              body={"starts_at_local": "2027-03-28T01:30"}),
+                         422, "outside_opening_hours")
+        _, current = call("GET", f"/reservations/{ref}", token=ada)
+        self.assertEqual(current["starts_at_local"], "2027-03-28T00:30")
+        self.assertError(call("POST", "/reservation-moves", token=ada, key=new_key(), body={
+            "moves": [{"reference": ref,
+                       "starts_at_local": "2027-03-28T01:30"}]}),
+            422, "outside_opening_hours")
+        _, current = call("GET", f"/reservations/{ref}", token=ada)
+        self.assertEqual(current["starts_at_local"], "2027-03-28T00:30")
+
+    def test_absolute_end_after_close_on_fall_back_matches_availability(self):
+        sun = restaurant("r_sun", timezone="Europe/Berlin",
+                         opening_hours=[{"weekday": "sun", "opens": "00:00",
+                                         "closes": "02:30"}])
+        call("POST", "/_test/reset", body=fixture(restaurants=[sun]))
+        ada = self.login(ADA["email"])
+        _, avail = call("GET", "/availability", params={
+            "restaurant_id": "r_sun", "date": "2026-10-25", "party_size": "1"})
+        times = [s["starts_at_local"].split("T")[1] for s in avail["slots"]]
+        self.assertEqual(times, ["00:00", "00:30", "01:00"])
+
+        def post(sl):
+            return call("POST", "/reservations", token=ada, key=new_key(), body={
+                "restaurant_id": "r_sun", "table_id": "t_2",
+                "starts_at_local": sl, "party_size": 1})
+
+        self.assertError(post("2026-10-25T01:30"), 422, "outside_opening_hours")
+        status, created = post("2026-10-25T01:00")
+        self.assertEqual(status, 201)
+        self.assertEqual(created["ends_at"], "2026-10-25T02:30:00+02:00")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

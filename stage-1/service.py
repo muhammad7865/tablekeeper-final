@@ -390,14 +390,19 @@ class Service:
         slot = rest["slot_minutes"]
         duration = rest["reservation_duration_minutes"]
         minutes = naive.hour * 60 + naive.minute
-        if minutes < opens or minutes + duration > closes:
+        end_utc = start_utc + timedelta(minutes=duration)
+        closes_naive = datetime(
+            naive.year, naive.month, naive.day, closes // 60, closes % 60
+        )
+        closes_utc = resolve_local(closes_naive, rest["timezone"])
+        if (minutes < opens or minutes + duration > closes
+                or (closes_utc is not None and end_utc > closes_utc)):
             raise ApiError(422, "outside_opening_hours")
         if (minutes - opens) % slot != 0:
             raise ApiError(422, "not_on_slot_grid")
         if party_size > table["capacity"]:
             raise ApiError(422, "party_exceeds_capacity")
 
-        end_utc = start_utc + timedelta(minutes=duration)
         return {
             "restaurant_id": rest["id"],
             "table_id": table_id,
