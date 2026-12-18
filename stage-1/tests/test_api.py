@@ -589,6 +589,26 @@ class TestDST(Base):
         self.assertEqual(status, 201)
         self.assertEqual(created["ends_at"], "2026-10-25T02:30:00+02:00")
 
+    def test_booking_ending_exactly_at_closing_is_accepted(self):
+        sun = restaurant("r_sun", timezone="Europe/Berlin",
+                         opening_hours=[{"weekday": "sun", "opens": "00:00",
+                                         "closes": "03:30"}])
+        call("POST", "/_test/reset", body=fixture(restaurants=[sun]))
+        ada = self.login(ADA["email"])
+        _, avail = call("GET", "/availability", params={
+            "restaurant_id": "r_sun", "date": "2027-03-28", "party_size": "1"})
+        self.assertIn("2027-03-28T01:00",
+                      [s["starts_at_local"] for s in avail["slots"]])
+        status, created = call("POST", "/reservations", token=ada,
+                               key=new_key(), body={
+                                   "restaurant_id": "r_sun", "table_id": "t_2",
+                                   "starts_at_local": "2027-03-28T01:00",
+                                   "party_size": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(created["ends_at"], "2027-03-28T03:30:00+02:00")
+        _, replay = call("GET", f"/reservations/{created['reference']}", token=ada)
+        self.assertEqual(replay["ends_at"], "2027-03-28T03:30:00+02:00")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

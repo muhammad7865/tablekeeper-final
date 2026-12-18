@@ -18,6 +18,17 @@ def resolve_local(naive, tz_name):
     return utc
 
 
+def resolve_local_pushing_forward(naive, tz_name):
+    """Return the UTC instant for a wall-clock time that may not exist.
+
+    Ambiguous times resolve to the first occurrence (fold=0). A skipped time is
+    pushed forward by the size of the gap, matching how zoneinfo maps fold=0.
+    This is the rule used for a day's closing instant.
+    """
+    tz = ZoneInfo(tz_name)
+    return naive.replace(tzinfo=tz, fold=0).astimezone(timezone.utc)
+
+
 def render_local(utc_dt, tz_name):
     """Render an instant as RFC 3339 in the restaurant's zone, e.g. +02:00."""
     return utc_dt.astimezone(ZoneInfo(tz_name)).isoformat()

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from passwords import hash_password, verify_password
-from timeutil import render_local, resolve_local
+from timeutil import render_local, resolve_local, resolve_local_pushing_forward
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WEEKDAY_INDEX = {name: i for i, name in enumerate(WEEKDAYS)}
@@ -226,14 +226,35 @@ class Service:
 
         return self._availability(rest, target, party_size, reservations)
 
-    def _availability(self, rest, target, party_size, reservations):
-        tz = rest["timezone"]
-        weekday = target.weekday()
-        entry = next(
+    @staticmethod
+    def _opening_entry(rest, day):
+        weekday = day.weekday()
+        return next(
             (h for h in rest["opening_hours"]
              if WEEKDAY_INDEX[h["weekday"]] == weekday),
             None,
         )
+
+    @staticmethod
+    def _closing_instant(rest, day, closes):
+        closes_naive = datetime(
+            day.year, day.month, day.day, closes // 60, closes % 60
+        )
+        return resolve_local_pushing_forward(closes_naive, rest["timezone"])
+
+    @staticmethod
+    def _slot_violation(rest, minutes, end_utc, opens, closes, closes_utc):
+        if minutes < opens or minutes >= closes:
+            return "outside_opening_hours"
+        if end_utc > closes_utc:
+            return "outside_opening_hours"
+        if (minutes - opens) % rest["slot_minutes"] != 0:
+            return "not_on_slot_grid"
+        return None
+
+    def _availability(self, rest, target, party_size, reservations):
+        tz = rest["timezone"]
+        entry = self._opening_entry(rest, target)
         if entry is None:
             return {
                 "restaurant_id": rest["id"],
@@ -246,11 +267,7 @@ class Service:
         closes = _parse_hhmm(entry["closes"])
         slot = rest["slot_minutes"]
         duration = rest["reservation_duration_minutes"]
-
-        closes_naive = datetime(
-            target.year, target.month, target.day, closes // 60, closes % 60
-        )
-        closes_utc = resolve_local(closes_naive, tz)
+        closes_utc = self._closing_instant(rest, target, closes)
 
         confirmed = [
             r for r in reservations
@@ -259,15 +276,15 @@ class Service:
 
         slots = []
         minutes = opens
-        while minutes + duration <= closes:
+        while minutes < closes:
             naive = datetime(
                 target.year, target.month, target.day, minutes // 60, minutes % 60
             )
             start_utc = resolve_local(naive, tz)
             if start_utc is not None:
                 end_utc = start_utc + timedelta(minutes=duration)
-                within_close = closes_utc is None or end_utc <= closes_utc
-                if within_close:
+                if self._slot_violation(
+                        rest, minutes, end_utc, opens, closes, closes_utc) is None:
                     available = []
                     for table in rest["tables"]:
                         if table["capacity"] < party_size:
@@ -377,29 +394,20 @@ class Service:
         if start_utc is None:
             raise ApiError(422, "invalid_local_time")
 
-        weekday = naive.weekday()
-        entry = next(
-            (h for h in rest["opening_hours"]
-             if WEEKDAY_INDEX[h["weekday"]] == weekday),
-            None,
-        )
+        entry = self._opening_entry(rest, naive)
         if entry is None:
             raise ApiError(422, "outside_opening_hours")
         opens = _parse_hhmm(entry["opens"])
         closes = _parse_hhmm(entry["closes"])
-        slot = rest["slot_minutes"]
         duration = rest["reservation_duration_minutes"]
         minutes = naive.hour * 60 + naive.minute
         end_utc = start_utc + timedelta(minutes=duration)
-        closes_naive = datetime(
-            naive.year, naive.month, naive.day, closes // 60, closes % 60
+        closes_utc = self._closing_instant(rest, naive, closes)
+        violation = self._slot_violation(
+            rest, minutes, end_utc, opens, closes, closes_utc
         )
-        closes_utc = resolve_local(closes_naive, rest["timezone"])
-        if (minutes < opens or minutes + duration > closes
-                or (closes_utc is not None and end_utc > closes_utc)):
-            raise ApiError(422, "outside_opening_hours")
-        if (minutes - opens) % slot != 0:
-            raise ApiError(422, "not_on_slot_grid")
+        if violation is not None:
+            raise ApiError(422, violation)
         if party_size > table["capacity"]:
             raise ApiError(422, "party_exceeds_capacity")
 
