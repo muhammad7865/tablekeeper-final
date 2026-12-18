@@ -1,7 +1,7 @@
 # implementer
 
-Harness: ACP agent
-Model: Don't know which one it's using 
+Harness: OpenCode
+Model: opencode/deepseek-v4.1-flash-free
 
 # 1. Role and Objective
 
