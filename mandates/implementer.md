@@ -1,7 +1,7 @@
 # implementer
 
 Harness: OpenCode
-Model: opencode/deepseek-v4.1-flash-free
+Model: opencode/nemotron-3.5-lightning-free
 
 # 1. Role and Objective
 
