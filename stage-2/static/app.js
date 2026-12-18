@@ -514,12 +514,15 @@
     var detail = search.detail || {};
     var tables = detail.tables || [];
     var combinable = detail.combinable || [];
+    var capById = {};
+    tables.forEach(function (t) { capById[t.id] = t.capacity; });
+    var shownPairs = combinable.filter(function (p) { return (capById[p[0]] || 0) + (capById[p[1]] || 0) >= search.partySize; });
     var html = "<div class=\"grid-wrap\"><table class=\"availability-grid\" data-testid=\"availability-grid\">" +
       "<thead><tr><th class=\"time-col\" scope=\"col\">Time</th>";
     tables.forEach(function (table) {
       html += "<th scope=\"col\">Table " + escapeHtml(labelFor(detail, table.id)) + "</th>";
     });
-    combinable.forEach(function (pair) {
+    shownPairs.forEach(function (pair) {
       html += "<th scope=\"col\">" + escapeHtml(pairLabel(pair, detail)) + "</th>";
     });
     html += "</tr></thead><tbody>";
@@ -547,17 +550,17 @@
           (available ? escapeHtml(labelFor(detail, table.id)) : "<span aria-hidden=\"true\">—</span>") +
           "</button></td>";
       });
-      combinable.forEach(function (pair) {
+      shownPairs.forEach(function (pair) {
         var key = pair.slice().sort().join("+");
         if (availablePairs[key]) {
           var ids = availablePairs[key];
-          html += "<td><button type=\"button\" class=\"slot available combo\" data-testid=\"slot-" +
+          html += "<td><button type=\"button\" class=\"slot available combo\" data-testid=\"slot-\" +
             escapeHtml(pair.join("+")) + "-" + escapeHtml(time) + "\" data-available=\"true\"" +
             " data-table-ids=\"" + escapeHtml(JSON.stringify(ids)) + "\" data-start=\"" +
             escapeHtml(slot.starts_at_local || "") + "\">" +
             escapeHtml(pairLabel(pair, detail)) + "</button></td>";
         } else {
-          html += "<td class=\"slot-empty\" aria-hidden=\"true\"></td>";
+          html += "<td class=\"slot unavailable\" data-available=\"false\" aria-hidden=\"true\"></td>";
         }
       });
       html += "</tr>";
