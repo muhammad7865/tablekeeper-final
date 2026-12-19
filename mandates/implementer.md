@@ -1,7 +1,7 @@
 # implementer
 
-Harness: OpenCode
-Model: opencode/nemotron-3.5-lightning-free
+Harness: Claude
+Model: Sonnet 5.5
 
 # 1. Role and Objective
 
