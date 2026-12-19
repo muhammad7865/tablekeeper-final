@@ -1,0 +1,31 @@
+{
+  "kind": "layered",
+  "title": "Tablekeeper Stage 3: policies, history, series (single container)",
+  "layers": [
+    { "id": "clients", "title": "Clients", "items": [
+      { "id": "browser", "label": "Browser UI (unchanged from stage 2)" },
+      { "id": "api_client", "label": "API clients (harness)" }
+    ] },
+    { "id": "http_layer", "title": "HTTP layer (ThreadingHTTPServer, 0.0.0.0:$PORT)", "items": [
+      { "id": "router", "label": "Router: screens, static, JSON API incl. /policies, /history, /decision, /series" },
+      { "id": "auth_mw", "label": "Bearer auth (history/decision/series: 404 for non-owner or no token)" },
+      { "id": "idem_mw", "label": "Idempotency: reservations, moves, policies, series" }
+    ] },
+    { "id": "domain", "title": "Domain logic", "items": [
+      { "id": "policy_svc", "label": "Policy store + selection by local start date (policy 0 = fixture)" },
+      { "id": "avail_svc", "label": "Availability + explain (capacity, no_overlap per table)" },
+      { "id": "booking_svc", "label": "Create / amend / cancel / moves with accepted_terms + revision + expected_revision" },
+      { "id": "history_svc", "label": "Per-reservation history (seq, event, changes, revision, accepted_terms)" },
+      { "id": "series_svc", "label": "Series adoption (all-or-nothing), exceptions, series revision" },
+      { "id": "snapshot_svc", "label": "Reset / export / import (stage-1, stage-2, stage-3 states)" }
+    ] },
+    { "id": "state", "title": "State (in-memory, one global lock)", "items": [
+      { "id": "store", "label": "Store: users, tokens, restaurants (+managers, policies, restaurant_revision), reservations (+revision, terms), histories, series, receipts" }
+    ] }
+  ],
+  "flows": [
+    { "from": "clients", "to": "http_layer", "label": "HTTP/1.1 JSON + HTML" },
+    { "from": "http_layer", "to": "domain", "label": "validated request" },
+    { "from": "domain", "to": "state", "label": "linearizable read/write under lock" }
+  ]
+}

@@ -1,150 +1,208 @@
-# Tablekeeper — Stage 3 design brief and implementation plan
+# Tablekeeper — Stage 4 design brief and implementation plan
 
-Owner: coordinator. Authoritative spec: `C:\Users\Orbit\Desktop\dark-factory-wearedevs\tablekeeper\spec\stage-3.md`
-(identical to the room file `stage-3.md`); `stage-1.md` and `stage-2.md` still apply in full.
-Result repo: `C:\Users\Orbit\Desktop\tablekeeper-final`. Output folder: `stage-3\` (new).
-Frozen accepted stages: `stage-1/` (fd2e487) and `stage-2/` (accepted at ce8028e). Earlier plans: `docs/`.
-Shipped stage-3 tests are only ~11% of the graded suite — the spec is the contract.
+Owner: coordinator. The authoritative spec is `C:\Users\Orbit\Desktop\dark-factory-wearedevs\tablekeeper\spec\stage-4.md`. Stages 1–3 still apply in full. The rules come from `dark-factory-wearedevs\docs\participant-guide.md`.
+
+Accepted and frozen:
+
+| Stage | Commit |
+|---|---|
+| `stage-1/` | fd2e487 |
+| `stage-2/` | ce8028e |
+| `stage-3/` | 2084b71 |
+
+Earlier plans are archived in `docs/stage-N-plan.md`.
 
 ## 1. Approach
 
-`stage-3/` = copy of accepted `stage-2/` (no `.git`, no `__pycache__`), extended. Same stack, same single
-global lock, same UI (no new screens). Work in three checkpoints, each committed and tested:
+1. Copy `stage-3/` to `stage-4/` (no `.git`, no `__pycache__`) and extend the copy. The other stage folders are never edited, unless a genuine regression is found and the coordinator approves the change.
+2. Keep the same stack: Python 3.12 stdlib, one global lock, in-memory state, and vendored `tzdata`. The `Dockerfile` and `RUN.md` are carried forward with names changed to stage 4.
+3. Build in two checkpoints, each committed and verified before the next:
+   - **D. Closures and replanning:** preview, apply, closures in occupancy, explain and errors, and the restaurant revision.
+   - **E. Series amendments:** amend, repairs of series members, upgrade import of stage 1–3 exports, and concurrency.
+4. Evidence for each checkpoint is the commit hash and the verbatim output of `band-checks/handoff/s4-verify.sh`, which shows `OK` and 0 server tracebacks. After E there is an isolated `--stage 4` harness run that claims stage 4.
 
-- **A — policies, terms, revisions, explain, history, decision**
-- **B — recurring series**
-- **C — moves under policies, combined-table history, import of stage-1/2/3 exports, concurrency**
+The shipped stage-4 checks cover about 21% of the grader. The plan is built to the spec text.
 
 ## 2. Architecture decisions
 
-| # | Decision | Reason |
+- **AD22 — One occupancy choke point.** A single function decides whether a table is busy for a UTC interval. It considers:
+  - confirmed bookings, excluding a set of references being rewritten;
+  - applied closures.
+
+  Every path uses it: availability (including `explain`), create, PATCH, moves, series adoption, series amend and the planner. A closure makes explain's `no_overlap` false, exactly as a conflicting booking does. Create, amend, moves and series operations reject a closed table with 409 `table_unavailable`.
+- **AD23 — Restaurant revision.** There is a per-restaurant counter. It is 0 after a reset and is incremented once for each successful:
+  - new booking;
+  - real amendment;
+  - cancellation;
+  - policy publication;
+  - plan application.
+
+  No-ops, failures, previews and replays do not increment it. Atomic multi-record operations increment it **once per operation**. This applies to moves, series adoption and series amend. It matches the spec's explicit "once for the whole plan" and "once for the entire operation", and stage-3 already does this. The counter is exposed only as `restaurant_revision` in replan responses, and it is exported and imported.
+- **AD24 — Planner.** These are the rules for `POST /restaurants/{id}/replans`.
+  - **Auth and errors:** manager, idempotency key, 401/403/404 as for stage-3 policies.
+  - **Unknown table:** 404 `not_found`.
+  - **Interval validation:** `from` and `to` must be ISO-8601 instants with explicit offsets, and `from < to`. Otherwise the response is 422 `validation_failed`.
+  - **Considered bookings:** every confirmed booking at the restaurant whose `[start, end)` overlaps `[from, to)`, on any table. All other bookings are fixed.
+  - **Limits:** more than 6 tables, more than 4 declared pairs or more than 6 considered bookings gives 422 `planning_limit`.
+  - **Options per booking:** singles in fixture order, then declared pairs in declared order. The rank starts at 0 over that whole list. An option qualifies only if:
+    - its capacity is at least the party size, using the booking's **own accepted_terms** capacities (a pair's capacity is the sum);
+    - it has no conflict with fixed bookings;
+    - it has no conflict with applied closures;
+    - it has no conflict with the proposed closure;
+    - it has no conflict with other bookings' assignments in the same plan.
+  - **Cutoffs:** diners' cutoffs are ignored.
+  - **Objective:** minimize the lexicographic tuple `(moved_count, unused_seats, rank vector in ascending reference order)`. "Moved" means the assigned set differs from the current set.
+  - **Search:** depth-first search over bookings in reference order, trying options in rank order. Prune when the partial `moved` count exceeds the best found, then on unused seats. The search is bounded at 10^6 nodes and is deterministic.
+  - **No feasible plan:** 409 `no_feasible_plan`, with nothing stored.
+  - **Success:** return 201 `{plan_id, restaurant_revision (current), closure {table_id, from, to}, assignments [{reference, table_ids, changed}], moved_count, unused_seats}`. `closure.from` and `closure.to` echo the request strings. The stored plan is `{id, restaurant_id, base_revision, closure in UTC, assignments, applied_key, response}`.
+  - **Side effects:** the preview stores only the plan.
+- **AD25 — Apply.** These are the rules for `POST /restaurants/{id}/replans/{plan_id}/apply`.
+  - **Request:** body `{}`, manager, idempotency key.
+  - **Errors, checked in this order:**
+    1. Auth: 401, then 404 for an unknown restaurant, then 403.
+    2. Unknown plan, or a plan from another restaurant: 404.
+    3. Plan already applied under a different key: 409 `plan_already_applied`.
+    4. `restaurant_revision != base_revision`: 409 `stale_plan`.
+  - **Replay:** a replay of the successful key returns 200 with the original response, even after later changes. The idempotency receipt does this.
+  - **Atomic effects, all under the lock:**
+    - Record the closure.
+    - For each moved booking:
+      - set `table_ids`;
+      - increment `revision` by 1;
+      - append a history entry: `event: "reassigned"`, `changes`: one `table_ids` change `{field: "table_ids", from, to}`, `plan_id`, revision, and unchanged accepted_terms.
+    - Increment the series revision once per affected series. Exception flags and scheduled dates are untouched.
+    - Increment the restaurant revision once.
+  - **Response:** 201 `{plan_id, restaurant_revision (new), reservations: [public reservation, for every considered booking, in reference order]}`.
+  - **Other restaurants:** a closure at another restaurant does not change this restaurant's revision, so its plans stay valid.
+- **AD26 — Series scheduled dates.** Each occurrence stores `scheduled_date`, its original local date. It is set at adoption to the anchor's local date plus i×interval×7 days. Imported series without it are given dates derived from a non-exception member. Repairs never change it.
+- **AD27 — Series amend.** These are the rules for `POST /series/{id}/amend`.
+  - **Access:** owner-only, idempotent. An unknown or foreign series is 404; no token is 401.
+  - **Validation:** `expected_revision` must be an integer ≥ 1. `from_index` must be an integer in `0..count-1`. `local_time` must be exactly `HH:MM`, within `00:00..23:59`. Booleans are invalid. Any of these fails with 422 `validation_failed`. Unknown fields are ignored.
+  - **Stale check:** a series revision mismatch gives 409 `stale_revision`. It is checked before any cutoff or booking validation.
+  - **Eligible occurrences:** index ≥ from_index, not cancelled, not exception. The new start is `scheduled_date` + `local_time`, with the same tables and party size. A change with identical fields is a no-op and keeps its terms.
+  - **Each real change:**
+    1. Check the old accepted cutoff (409 `cutoff_passed`).
+    2. Resolve the local time (422 `invalid_local_time` if it does not exist; a repeated time takes the first occurrence).
+    3. Select the new date's policy and validate under it: opening hours (422 `outside_opening_hours`) and capacity (422 `party_exceeds_capacity`).
+  - **Conflicts:** occupancy is checked against everything except the rewritten set, and among the rewritten occurrences themselves.
+  - **Error precedence:** non-occupancy errors first, in index order. Otherwise 409 `table_unavailable`.
+  - **Failure:** changes nothing.
+  - **Success:** 201 with the current series response. Each changed occurrence gets one `changed` history entry and revision +1. The series revision and the restaurant revision each get +1 once, if anything changed. No exception marks are set.
+  - **Nothing to change:** an all-no-op or empty request returns 201 with no revision changes.
+  - **Concurrency:** under the global lock, two amends with the same expected_revision cannot both make a real change.
+- **AD28 — Upgrade.** Import accepts stage-1, stage-2, stage-3 and stage-4 exports.
+  - Missing closures, plans and `restaurant_revision` default to empty or 0.
+  - Imported series get `scheduled_date` (AD26).
+  - Receipts, histories, tokens and retries stay valid.
+  - The export includes closures, plans, restaurant revisions and scheduled dates.
+
+## 3. Requirement checklist (reviewer and implementer)
+
+### 3.1 Replan preview
+- [ ] Auth: 401 / 403 non-manager / 404 unknown restaurant / unknown table 404. Idempotency key required (400 missing).
+- [ ] Validation:
+  - `from`/`to` without an offset, malformed, or with `from >= to` → 422;
+  - wrong JSON types → 400 `malformed_request` per stage-1 §5.
+- [ ] Considered set: every confirmed booking that overlaps `[from,to)` on any table, half-open at the boundaries. Cancelled bookings are excluded.
+- [ ] Options:
+  - capacity under accepted_terms (an older policy can have different capacities);
+  - only declared pairs;
+  - excluded when they conflict with applied closures, fixed bookings or each other.
+- [ ] Objective order:
+  - minimal moves;
+  - then unused seats;
+  - then the rank vector by reference;
+  - the solution is deterministic.
+- [ ] Limits: 422 `planning_limit` only beyond 6 tables / 4 pairs / 6 bookings.
+- [ ] Results:
+  - 409 `no_feasible_plan` changes nothing;
+  - a preview changes no state, revisions or history;
+  - an empty considered set gives `assignments: []`;
+  - a replay returns 200 with the same body.
+
+### 3.2 Apply
+- [ ] Errors: 404 unknown or foreign plan, 409 `stale_plan` after any increment, 409 `plan_already_applied` with a different key.
+- [ ] Replay: 200 with the original body, even after later changes.
+- [ ] Moved bookings:
+  - revision +1;
+  - one `reassigned` entry carrying the `table_ids` change and `plan_id`;
+  - times and terms identical.
+- [ ] Unmoved bookings gain nothing. Restaurant revision +1 once. Series revision +1 per affected series.
+- [ ] After the closure:
+  - availability excludes the closed table and pairs containing it;
+  - explain shows `no_overlap: false`;
+  - create, PATCH, moves and series operations return 409 `table_unavailable`;
+  - the lookup and confirmation UI shows the new tables.
+- [ ] Concurrent applies never leave partial moves. A closure at another restaurant does not make a plan stale.
+
+### 3.3 Series amend
+- [ ] Validation as in AD27, including booleans and a bad `local_time` such as `24:00` or `9:00`.
+- [ ] Stale check before cutoff.
+- [ ] Unchanged occurrences:
+  - exceptions and cancelled occurrences are untouched;
+  - so are indices before `from_index`;
+  - scheduled dates are kept, even after a repair moved tables.
+- [ ] Each real change re-adopts the policy for its date. Precedence rules as in AD27. Failure is atomic.
+- [ ] Revisions:
+  - +1 per changed occurrence;
+  - series +1, restaurant +1 once;
+  - no-op and empty requests don't change revisions.
+- [ ] Replay returns 200 with the original response after later edits. Concurrent same-revision amends: at most one real change.
+
+### 3.4 Upgrade and regression
+- [ ] Import real stage-1, stage-2 and stage-3 exports, including series with moved and cancelled occurrences, then amend and replan on them.
+- [ ] Stage 1–3 suites still pass against `stage-4/`, including the browser.
+
+## 4. Risks
+- **Planner cost** at the 6×10 option bound: pruning plus a node cap keeps it under a second, so the planner can run under the lock.
+- **Definition of "considered" bookings:** it means every overlapping booking, not only those on the closed table. Other overlapping bookings may move only if that improves the objective, which it never does. They still appear in `assignments` with `changed: false`.
+- **Accepted-terms capacity vs current policy:** this is a likely hidden test.
+- **Revision counting** for multi-record operations (AD23).
+- **Scheduled dates** for imported series (AD26).
+
+## 5. Roles and evidence
+
+| Role | Seat | Responsibilities |
 |---|---|---|
-| AD15 | Copy stage-2 → stage-3; never edit stage-1/ or stage-2/ | Folders graded separately; both accepted. |
-| AD16 | Per restaurant: list of policies (policy 0 = fixture rules); `select_policy(rest, local_date)` = greatest `effective_from` ≤ date, ties → greatest version | Spec "Policies and accepted terms". One function used by availability, create, amend, moves, series. |
-| AD17 | Reservation stores `revision`, `accepted_terms` (snapshot incl. `policy_version`, no `effective_from`), and `ends_at` computed from accepted duration | Publication must never change existing bookings. |
-| AD18 | History = append-only list per reservation; entries carry `seq`, `at`, `event`, `changes`, `revision`, `accepted_terms` (deep copy) | Old entries never acquire newer terms. |
-| AD19 | Internal `restaurant_revision` counter per restaurant (starts 0 at reset; +1 per successful new booking, real amendment, cancellation, policy publication, series adoption once, moves batch once); kept in export; **not** exposed by any stage-3 endpoint | Spec mentions it; stage 4 exposes it. Keeps stage 3 from implementing stage 4. |
-| AD20 | Series: `series_id`, owner, `interval_weeks`, `revision`, ordered occurrence list `{index, reference, exception}` | Spec "Recurring reservations". |
-| AD21 | Import accepts stage-1, stage-2 and stage-3 export states; missing stage-3 fields get defaults (revision 1, terms = policy 0 snapshot, history = one synthetic `created` entry, managers [], policies [], series none) | Upgrade requirement; adoption must work on imported bookings. |
-
-## 3. Requirement checklist
-
-### 3.1 Availability explain
-- `explain` optional; only value `true` accepted; any other value (incl. `false`, `1`, empty) → 422.
-  Without it, response shape unchanged (no `explain` key at all).
-- With it, every slot gets `explain`: every table exactly once in fixture order, each
-  `{table_id, policy_version, available, rules:[{rule:"capacity",holds},{rule:"no_overlap",holds}]}`;
-  both rules always present in that order; `available` = both hold; available ids == `available_table_ids`.
-- Closed day → `slots: []`. Slots with no available table still appear with full explain.
-- Availability (slots, grid, duration, capacities, hours) uses the policy selected for the searched local date.
-
-### 3.2 Policies
-- Fixture restaurant may have `manager_user_ids` (default []).
-- `POST /restaurants/{id}/policies`: auth (401) → idempotency key (§7 rules) → unknown restaurant 404 → non-manager 403
-  `forbidden` → validation 422 → 201 with supplied policy + `policy_version` (1,2,… per restaurant).
-  Check order between 404/403 and idempotency: keep stage-1 order (auth, key, parse, idempotency resolve, then 404, 403, 422).
-- Required fields: `effective_from` (real YYYY-MM-DD), `slot_minutes` and `reservation_duration_minutes` ints 1..1440,
-  `cancellation_cutoff_minutes` int 0..10080, `opening_hours` (stage-1 rules, no duplicate weekdays, opens<closes),
-  `capacities` with exactly the restaurant's table ids, ints 1..100. Booleans are not integers. Unknown fields ignored.
-  Invalid → 422, no version consumed. Failed writes and replays allocate no version.
-- `GET /restaurants/{id}/policies` public → `{"policies":[...]}` publication order, policy 0 omitted; 404 unknown restaurant.
-- `GET /restaurants/{id}` still returns the original fixture configuration.
-
-### 3.3 Reservations: terms, revision, amendments
-- Every reservation response gains `revision` (1 at creation) and `accepted_terms`
-  `{policy_version, slot_minutes, reservation_duration_minutes, cancellation_cutoff_minutes, opening_hours, capacities}`.
-  Seeded/imported bookings: revision 1, policy 0.
-- Create validates against the policy for the booking's local start date (grid, hours, duration, capacity incl. pair sums).
-- Cancel: checks accepted cutoff vs current start; increments revision once; repeat cancel no change.
-- Real amendment: old accepted cutoff first, then validate **all** resulting fields against the policy of the resulting start date;
-  atomically replace terms + end time, revision +1. No-op amendment: still needs confirmed + editable (cutoff) booking,
-  keeps terms/end/revision, no history. Failed amendment changes nothing.
-- `expected_revision` on PATCH (optional): non-integer/bool/≤0 → 422; positive integer ≠ current → 409 `stale_revision`
-  before cutoff/validation. Concurrent amendments with the same revision: at most one real change succeeds.
-- Idempotent replays return the original response, including original revision and terms.
-
-### 3.4 History and decision
-- `GET /reservations/{reference}/history`, `GET /reservations/{reference}/decision`: owner only; anyone else **or no token** → 404.
-- Entries: `seq` from 1, +1 each; `created` lists `table_id`, `starts_at_local`, `party_size` (from null);
-  `changed` lists only changed fields in order `table_id`, `starts_at_local`, `party_size`; `cancelled` has empty changes;
-  each entry has resulting `revision` and complete `accepted_terms`. No-op PATCH → no entry; replay → no entry.
-- Pairs: creation uses `table_ids` (null → pair) instead of `table_id`; a change involving a pair uses `table_ids` with complete
-  before/after lists; set order = combinable order; a reversed input pair is the same set (not an amendment by itself).
-- Decision: `{reference, revision, accepted_terms}` also after cancellation.
-
-### 3.5 Series
-- `POST /series` (auth 401, idempotency key required): body `{anchor_reference, count 2..12, interval_weeks 1..4}`; bad values
-  incl. booleans → 422; unknown/other owner anchor → 404; cancelled → 409 `reservation_cancelled`; already adopted → 409
-  `already_in_series`; anchor must satisfy its accepted cutoff (→ 409 `cutoff_passed`).
-- Occurrence i: anchor local date + i×interval_weeks×7 days, same local clock time, anchor's party size and table selection;
-  each selects its own date's policy; ordinary opening/DST/grid/capacity/occupancy rules; nonexistent local time →
-  `invalid_local_time` for the whole adoption; first failing occurrence (index order) decides the error. All-or-nothing:
-  no reservations, histories, counters, receipts survive failure.
-- 201 `{series_id, revision:1, interval_weeks, occurrences:[{index, reference, exception:false, reservation:{...}}]}`;
-  occurrence 0 is the anchor unchanged (its response equals a plain GET of the anchor). Generated ones are ordinary
-  reservations (lists, occupancy, history with `created`).
-- `GET /series/{id}`: owner only, else 404 (also without token); current states.
-- Real individual PATCH of an occurrence → `exception: true` permanently, series revision +1. Cancel → series revision +1,
-  not an exception; repeat cancel nothing. Cancelling the anchor does not cancel siblings. Replays return the original response.
-
-### 3.6 Moves under policies
-- Each real change in `POST /reservation-moves` = PATCH semantics (old cutoff, new date's policy); optional per-move
-  `expected_revision` with PATCH rules; no-op keeps terms/history. Atomic; each changed booking +1 revision and one `changed`
-  entry; restaurant revision +1 per batch; each affected series revision +1 once; changed occurrences become exceptions.
-  Failed batch/replay changes nothing.
-
-### 3.7 Upgrade
-- Import accepts stage-1, stage-2 and stage-3 exports unchanged; tokens, references, receipts remain valid; adoption works
-  on imported bookings. Stage-3 export keeps `track:"tablekeeper", format_version:1` and includes all new state.
-
-## 4. Testing strategy
-1. Implementer: extend `stage-3/tests/test_api.py` per checkpoint; run against the built container; `node --check` on UI JS
-   if touched (UI should not need changes).
-2. Harness (WSL): `--stage 3 --mode isolated` runs suites 1–3 against `stage-3/` (stage-2 folder as upgrade source),
-   suite 4 as overshoot (should fail).
-3. Reviewer: board task, independent probes for every checklist item, imports of real stage-1 and stage-2 exports, concurrency
-   (same `expected_revision`), harness on the exact commit.
-
-## 5. Milestones
-| M | Deliverable | Owner | Accept when |
-|---|---|---|---|
-| M1 | This plan | coordinator | published |
-| M2 | Checkpoints A, B, C committed in `stage-3/` with tests | implementer | commits + pasted test output + harness `claimed stage: 3` |
-| M3 | Independent review (board task) | reviewer | verdict with evidence |
-| M4 | Fix loop | implementer ↔ reviewer | reviewer ACCEPT on a named commit |
-| M5 | Coordinator isolated `--all` | coordinator | stage-1 → 1, stage-2 → 2, stage-3 → 3 |
+| Implementer | `implementer` | Shared task, checkpoints D and E, commits, verify output, harness `--out s4-impl-01` |
+| Reviewer | `reviewer` | Separate board task. Probes written now from the spec; after the named commit: Docker build, probes, regression probes (stage 1/2/3 and browser), isolated harness, ACCEPT/REJECT with severity |
+| Coordinator | `coordinator` | Verify every claim, route the review, fix loop until Critical, High and Medium findings are resolved, final isolated `--all` run, submission readiness |
 
 ## 6. Architecture
 
 ```arch
 {
   "kind": "layered",
-  "title": "Tablekeeper Stage 3: policies, history, series (single container)",
+  "title": "Tablekeeper Stage 4: closure replanning and series amendments (single container)",
   "layers": [
     { "id": "clients", "title": "Clients", "items": [
-      { "id": "browser", "label": "Browser UI (unchanged from stage 2)" },
-      { "id": "api_client", "label": "API clients (harness)" }
+      { "id": "browser", "label": "Browser UI (stage-2 screens; reflect applied plans via existing APIs)" },
+      { "id": "api_client", "label": "API clients (harness, managers, diners)" }
     ] },
     { "id": "http_layer", "title": "HTTP layer (ThreadingHTTPServer, 0.0.0.0:$PORT)", "items": [
-      { "id": "router", "label": "Router: screens, static, JSON API incl. /policies, /history, /decision, /series" },
-      { "id": "auth_mw", "label": "Bearer auth (history/decision/series: 404 for non-owner or no token)" },
-      { "id": "idem_mw", "label": "Idempotency: reservations, moves, policies, series" }
+      { "id": "router", "label": "Router: stage-3 routes + /restaurants/{id}/replans, /replans/{plan_id}/apply, /series/{id}/amend" },
+      { "id": "auth_mw", "label": "Bearer auth: manager-only replans (401/403/404), owner-only series amend (401/404)" },
+      { "id": "idem_mw", "label": "Idempotency receipts (2xx only): reservations, moves, policies, series, replans, apply, amend" }
     ] },
     { "id": "domain", "title": "Domain logic", "items": [
-      { "id": "policy_svc", "label": "Policy store + selection by local start date (policy 0 = fixture)" },
-      { "id": "avail_svc", "label": "Availability + explain (capacity, no_overlap per table)" },
-      { "id": "booking_svc", "label": "Create / amend / cancel / moves with accepted_terms + revision + expected_revision" },
-      { "id": "history_svc", "label": "Per-reservation history (seq, event, changes, revision, accepted_terms)" },
-      { "id": "series_svc", "label": "Series adoption (all-or-nothing), exceptions, series revision" },
-      { "id": "snapshot_svc", "label": "Reset / export / import (stage-1, stage-2, stage-3 states)" }
+      { "id": "policy_svc", "label": "Policy store + selection by local date (unchanged)" },
+      { "id": "occupancy_svc", "label": "Occupancy check: bookings + applied closures (single choke point)" },
+      { "id": "avail_svc", "label": "Availability + explain (closure makes no_overlap false)" },
+      { "id": "booking_svc", "label": "Create / amend / cancel / moves (409 table_unavailable on closed tables)" },
+      { "id": "planner_svc", "label": "Replan solver: bounded exhaustive search, lexicographic objective, deterministic" },
+      { "id": "plan_apply_svc", "label": "Plan apply: stale check, atomic reassign, history 'reassigned', series revs" },
+      { "id": "series_svc", "label": "Series adoption + amend (all-or-nothing, scheduled dates, precedence)" },
+      { "id": "revision_svc", "label": "restaurant_revision counter (exposed in replan responses)" },
+      { "id": "snapshot_svc", "label": "Reset / export / import (stage-1..4 states, closures, plans)" }
     ] },
     { "id": "state", "title": "State (in-memory, one global lock)", "items": [
-      { "id": "store", "label": "Store: users, tokens, restaurants (+managers, policies, restaurant_revision), reservations (+revision, terms), histories, series, receipts" }
+      { "id": "store", "label": "Store: users, tokens, restaurants (+closures, restaurant_revision), reservations, histories, series (+scheduled dates), plans, receipts" }
     ] }
   ],
   "flows": [
     { "from": "clients", "to": "http_layer", "label": "HTTP/1.1 JSON + HTML" },
     { "from": "http_layer", "to": "domain", "label": "validated request" },
+    { "from": "planner_svc", "to": "occupancy_svc", "label": "conflict checks" },
     { "from": "domain", "to": "state", "label": "linearizable read/write under lock" }
   ]
 }

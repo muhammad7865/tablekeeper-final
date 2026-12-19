@@ -1,31 +1,35 @@
 {
   "kind": "layered",
-  "title": "Tablekeeper Stage 3: policies, history, series (single container)",
+  "title": "Tablekeeper Stage 4: closure replanning and series amendments (single container)",
   "layers": [
     { "id": "clients", "title": "Clients", "items": [
-      { "id": "browser", "label": "Browser UI (unchanged from stage 2)" },
-      { "id": "api_client", "label": "API clients (harness)" }
+      { "id": "browser", "label": "Browser UI (stage-2 screens; reflect applied plans via existing APIs)" },
+      { "id": "api_client", "label": "API clients (harness, managers, diners)" }
     ] },
     { "id": "http_layer", "title": "HTTP layer (ThreadingHTTPServer, 0.0.0.0:$PORT)", "items": [
-      { "id": "router", "label": "Router: screens, static, JSON API incl. /policies, /history, /decision, /series" },
-      { "id": "auth_mw", "label": "Bearer auth (history/decision/series: 404 for non-owner or no token)" },
-      { "id": "idem_mw", "label": "Idempotency: reservations, moves, policies, series" }
+      { "id": "router", "label": "Router: stage-3 routes + /restaurants/{id}/replans, /replans/{plan_id}/apply, /series/{id}/amend" },
+      { "id": "auth_mw", "label": "Bearer auth: manager-only replans (401/403/404), owner-only series amend (401/404)" },
+      { "id": "idem_mw", "label": "Idempotency receipts (2xx only): reservations, moves, policies, series, replans, apply, amend" }
     ] },
     { "id": "domain", "title": "Domain logic", "items": [
-      { "id": "policy_svc", "label": "Policy store + selection by local start date (policy 0 = fixture)" },
-      { "id": "avail_svc", "label": "Availability + explain (capacity, no_overlap per table)" },
-      { "id": "booking_svc", "label": "Create / amend / cancel / moves with accepted_terms + revision + expected_revision" },
-      { "id": "history_svc", "label": "Per-reservation history (seq, event, changes, revision, accepted_terms)" },
-      { "id": "series_svc", "label": "Series adoption (all-or-nothing), exceptions, series revision" },
-      { "id": "snapshot_svc", "label": "Reset / export / import (stage-1, stage-2, stage-3 states)" }
+      { "id": "policy_svc", "label": "Policy store + selection by local date (unchanged)" },
+      { "id": "occupancy_svc", "label": "Occupancy check: bookings + applied closures (single choke point)" },
+      { "id": "avail_svc", "label": "Availability + explain (closure makes no_overlap false)" },
+      { "id": "booking_svc", "label": "Create / amend / cancel / moves (409 table_unavailable on closed tables)" },
+      { "id": "planner_svc", "label": "Replan solver: bounded exhaustive search, lexicographic objective, deterministic" },
+      { "id": "plan_apply_svc", "label": "Plan apply: stale check, atomic reassign, history 'reassigned', series revs" },
+      { "id": "series_svc", "label": "Series adoption + amend (all-or-nothing, scheduled dates, precedence)" },
+      { "id": "revision_svc", "label": "restaurant_revision counter (exposed in replan responses)" },
+      { "id": "snapshot_svc", "label": "Reset / export / import (stage-1..4 states, closures, plans)" }
     ] },
     { "id": "state", "title": "State (in-memory, one global lock)", "items": [
-      { "id": "store", "label": "Store: users, tokens, restaurants (+managers, policies, restaurant_revision), reservations (+revision, terms), histories, series, receipts" }
+      { "id": "store", "label": "Store: users, tokens, restaurants (+closures, restaurant_revision), reservations, histories, series (+scheduled dates), plans, receipts" }
     ] }
   ],
   "flows": [
     { "from": "clients", "to": "http_layer", "label": "HTTP/1.1 JSON + HTML" },
     { "from": "http_layer", "to": "domain", "label": "validated request" },
+    { "from": "planner_svc", "to": "occupancy_svc", "label": "conflict checks" },
     { "from": "domain", "to": "state", "label": "linearizable read/write under lock" }
   ]
 }
