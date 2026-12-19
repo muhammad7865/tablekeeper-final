@@ -1,9 +1,11 @@
-"""Tablekeeper Stage 2 domain logic.
+"""Tablekeeper Stage 3 domain logic.
 
-Extends the Stage 1 reservations engine with combined-table (pair) bookings and
-combined-table-aware availability. All mutable state lives in ``Service.state``.
-Every check-then-commit path takes ``Service.lock`` so that double booking,
-concurrent idempotent replays and batch moves are atomic.
+Extends the Stage 2 reservations engine with dated booking policies, accepted
+terms and revisions, availability explanations, per-reservation history,
+recurring series and policy-aware moves. All mutable state lives in
+``Service.state``. Every check-then-commit path takes ``Service.lock`` so that
+double booking, concurrent idempotent replays, amendments and batch moves are
+atomic.
 """
 from __future__ import annotations
 
@@ -32,38 +34,20 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
 DIGITS_RE = re.compile(r"^[0-9]+$")
 REF_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-def _select_policy(restaurant_id, local_date, policy_store):
-    if not policy_store:
-        return None
-    store = policy_store.get(restaurant_id)
-    if not store:
-        # No policies for this restaurant; return None so caller uses restaurant defaults
-        return None
-    # policy 0 is the fixture; if no newer policy matches, fall back to None
-    best_version = None
-    best_effective_from = None
-    for version_str, policy in store.items():
-        if version_str == "0":
-            continue  # policy 0 is fixture-only, internal use
-        effective_from = policy.get("effective_from")
-        if effective_from is None:
-            continue
-        if effective_from <= local_date:
-            if best_version is None or int(version_str) > best_version or (
-                int(version_str) == best_version and effective_from > best_effective_from
-            ):
-                best_version = int(version_str)
-                best_effective_from = effective_from
-    if best_version is None:
-        return None
-    return store[str(best_version)]
-
-
 RESERVATION_PATH = "/reservations"
 MOVES_PATH = "/reservation-moves"
 
-POLICIES_PATH = "/restaurants/{restaurant_id}/policies"
-
+SERIES_PATH = "/series"
+LOCAL_FMT = "%Y-%m-%dT%H:%M"
+POLICY_FIELDS = (
+    "effective_from", "slot_minutes", "reservation_duration_minutes",
+    "cancellation_cutoff_minutes", "opening_hours", "capacities",
+)
+TERMS_KEYS = (
+    "policy_version", "slot_minutes", "reservation_duration_minutes",
+    "cancellation_cutoff_minutes", "opening_hours", "capacities",
+)
+HISTORY_EVENTS = ("created", "changed", "cancelled")
 
 class ApiError(Exception):
     def __init__(self, status, code, message=None):
@@ -77,11 +61,11 @@ def _invalid():
     raise ValueError("invalid state")
 
 
-def _now_iso():
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-
-
 def canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _now_iso():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
@@ -106,6 +90,32 @@ def _reservation_table_ids(rec):
     return ids
 
 
+def _policy_terms(version, slot, duration, cutoff, hours, capacities):
+    return {
+        "policy_version": version,
+        "slot_minutes": slot,
+        "reservation_duration_minutes": duration,
+        "cancellation_cutoff_minutes": cutoff,
+        "opening_hours": [
+            {"weekday": h["weekday"], "opens": h["opens"], "closes": h["closes"]}
+            for h in hours
+        ],
+        "capacities": dict(capacities),
+    }
+
+
+def _base_terms(rest):
+    """Policy 0: the fixture's own rules."""
+    return _policy_terms(
+        0,
+        rest["slot_minutes"],
+        rest["reservation_duration_minutes"],
+        rest["cancellation_cutoff_minutes"],
+        rest["opening_hours"],
+        {t["id"]: t["capacity"] for t in rest["tables"]},
+    )
+
+
 def _public(rec):
     table_ids = list(_reservation_table_ids(rec))
     payload = {
@@ -120,11 +130,68 @@ def _public(rec):
         "ends_at": rec["ends_at"],
         "created_at": rec["created_at"],
         "revision": rec["revision"],
-        "accepted_terms": rec["accepted_terms"],
+        "accepted_terms": copy.deepcopy(rec["accepted_terms"]),
     }
     if len(table_ids) == 1:
         payload["table_id"] = table_ids[0]
     return payload
+
+
+def _append_history(rec, event, changes, at=None):
+    history = rec["history"]
+    history.append({
+        "seq": len(history) + 1,
+        "at": at or _now_iso(),
+        "event": event,
+        "changes": changes,
+        "revision": rec["revision"],
+        "accepted_terms": copy.deepcopy(rec["accepted_terms"]),
+    })
+
+
+def _created_changes(rec):
+    ids = list(_reservation_table_ids(rec))
+    if len(ids) == 1:
+        first = {"field": "table_id", "from": None, "to": ids[0]}
+    else:
+        first = {"field": "table_ids", "from": None, "to": ids}
+    return [
+        first,
+        {"field": "starts_at_local", "from": None, "to": rec["starts_at_local"]},
+        {"field": "party_size", "from": None, "to": rec["party_size"]},
+    ]
+
+
+def _changed_changes(old_ids, old_local, old_party, new_ids, new_local, new_party):
+    changes = []
+    if old_ids != new_ids:
+        if len(old_ids) == 1 and len(new_ids) == 1:
+            changes.append({"field": "table_id", "from": old_ids[0], "to": new_ids[0]})
+        else:
+            changes.append({"field": "table_ids", "from": list(old_ids),
+                            "to": list(new_ids)})
+    if old_local != new_local:
+        changes.append({"field": "starts_at_local", "from": old_local, "to": new_local})
+    if old_party != new_party:
+        changes.append({"field": "party_size", "from": old_party, "to": new_party})
+    return changes
+
+
+def _series_public(series, reservations):
+    return {
+        "series_id": series["id"],
+        "revision": series["revision"],
+        "interval_weeks": series["interval_weeks"],
+        "occurrences": [
+            {
+                "index": occ["index"],
+                "reference": occ["reference"],
+                "exception": occ["exception"],
+                "reservation": _public(reservations[occ["reference"]]),
+            }
+            for occ in series["occurrences"]
+        ],
+    }
 
 
 class Service:
@@ -143,8 +210,33 @@ class Service:
             "reservations": {},
             "reservation_ids": set(),
             "receipts": {},
-            "policy_store": {},
+            "policies": {},
+            "restaurant_revision": {},
+            "series": {},
         }
+
+    # ------------------------------------------------------------ idempotency
+    def _idempotent(self, user_id, path, key, body, operation):
+        """Run ``operation`` once per (user, path, key). Caller holds no lock."""
+        canonical = canonical_json(body)
+        with self.lock:
+            receipt_key = (user_id, path, key)
+            receipt = self.state["receipts"].get(receipt_key)
+            if receipt is not None:
+                if receipt["canonical"] == canonical:
+                    return 200, copy.deepcopy(receipt["response"])
+                raise ApiError(409, "idempotency_key_reuse")
+            status, payload = operation()
+            self.state["receipts"][receipt_key] = {
+                "canonical": canonical,
+                "status": status,
+                "response": copy.deepcopy(payload),
+            }
+            return status, payload
+
+    def _bump_restaurant(self, restaurant_id):
+        revisions = self.state["restaurant_revision"]
+        revisions[restaurant_id] = revisions.get(restaurant_id, 0) + 1
 
     # ------------------------------------------------------------------ auth
     def resolve_token(self, token):
@@ -240,127 +332,11 @@ class Service:
                 raise ApiError(404, "not_found")
             return copy.deepcopy(rest)
 
-    def list_restaurant_policies(self, restaurant_id):
-        with self.lock:
-            store = self.state["policy_store"].get(restaurant_id, {})
-            policies = []
-            for version in sorted(store.keys(), key=int):
-                p = store[version]
-                # Omit policy 0 from publication (it's the fixture, internal only)
-                if version == "0":
-                    continue
-                policies.append({
-                    "policy_version": int(version),
-                    "effective_from": p.get("effective_from"),
-                    "slot_minutes": p.get("slot_minutes"),
-                    "reservation_duration_minutes": p.get("reservation_duration_minutes"),
-                    "cancellation_cutoff_minutes": p.get("cancellation_cutoff_minutes"),
-                    "opening_hours": p.get("opening_hours"),
-                    "capacities": p.get("capacities"),
-                })
-            return {"policies": policies}
-
-    def create_restaurant_policy(self, user_id, key, restaurant_id, body):
-        import json as _json
-        
-        # Auth check: user must be a manager of the restaurant
-        rest = self.state["restaurants"].get(restaurant_id)
-        if rest is None:
-            raise ApiError(404, "not_found")
-        managers = rest.get("manager_user_ids", [])
-        if user_id not in managers:
-            raise ApiError(403, "forbidden")
-        
-        # Idempotency check
-        canonical = _json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        with self.lock:
-            receipt_key = (user_id, "policies", restaurant_id, canonical[:200])
-            receipt = self.state["receipts"].get(receipt_key)
-            if receipt is not None:
-                if receipt["canonical"] == canonical:
-                    return 200, copy.deepcopy(receipt["response"])
-                raise ApiError(409, "idempotency_key_reuse")
-        
-        # Validate required fields
-        required_fields = ["effective_from", "slot_minutes", "reservation_duration_minutes",
-                          "cancellation_cutoff_minutes", "opening_hours", "capacities"]
-        for field in required_fields:
-            if field not in body:
-                raise ApiError(422, "validation_failed")
-        
-        # Validate field types
-        if not isinstance(body["effective_from"], str) or not body["effective_from"]:
-            raise ApiError(422, "validation_failed")
-        if not isinstance(body["slot_minutes"], int) or isinstance(body["slot_minutes"], bool) or body["slot_minutes"] < 1 or body["slot_minutes"] > 1440:
-            raise ApiError(422, "validation_failed")
-        if not isinstance(body["reservation_duration_minutes"], int) or isinstance(body["reservation_duration_minutes"], bool) or body["reservation_duration_minutes"] < 1 or body["reservation_duration_minutes"] > 1440:
-            raise ApiError(422, "validation_failed")
-        if not isinstance(body["cancellation_cutoff_minutes"], int) or isinstance(body["cancellation_cutoff_minutes"], bool) or body["cancellation_cutoff_minutes"] < 0 or body["cancellation_cutoff_minutes"] > 10080:
-            raise ApiError(422, "validation_failed")
-        if not isinstance(body["opening_hours"], list):
-            raise ApiError(422, "validation_failed")
-        for hour_entry in body["opening_hours"]:
-            if not isinstance(hour_entry, dict):
-                raise ApiError(422, "validation_failed")
-        # Validate capacities
-        valid_table_ids = {t["id"] for t in rest["tables"]}
-        capacities = body.get("capacities", {})
-        if not isinstance(capacities, dict):
-            raise ApiError(422, "validation_failed")
-        for tid, cap in capacities.items():
-            if tid not in valid_table_ids:
-                # Unknown table id - ignore per spec (unknown fields ignored)
-                continue
-            if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1 or cap > 100:
-                raise ApiError(422, "validation_failed")
-        
-        # Validate opening_hours: no duplicate weekdays, opens < closes
-        weekdays = set()
-        for hour_entry in body["opening_hours"]:
-            weekday = hour_entry.get("weekday")
-            if weekday not in WEEKDAY_INDEX:
-                raise ApiError(422, "validation_failed")
-            if weekday in weekdays:
-                raise ApiError(422, "validation_failed")
-            weekdays.add(weekday)
-            opens = _parse_hhmm(hour_entry.get("opens"))
-            closes = _parse_hhmm(hour_entry.get("closes"))
-            if closes <= opens:
-                raise ApiError(422, "validation_failed")
-        
-        # Assign new policy version
-        existing = self._policy_store(restaurant_id)
-        new_version = 1
-        if existing:
-            versions = [int(v) for v in existing.keys()]
-            new_version = max(versions) + 1
-        
-        policy_data = {
-            "effective_from": body["effective_from"],
-            "slot_minutes": body["slot_minutes"],
-            "reservation_duration_minutes": body["reservation_duration_minutes"],
-            "cancellation_cutoff_minutes": body["cancellation_cutoff_minutes"],
-            "opening_hours": body["opening_hours"],
-            "capacities": capacities,
-        }
-        self._add_policy(restaurant_id, str(new_version), policy_data)
-        
-        # Idempotency receipt
-        with self.lock:
-            self.state["receipts"][receipt_key] = {
-                "canonical": canonical,
-                "status": 201,
-                "response": {
-                    "policy_version": new_version,
-                }
-            }
-        
-        return 201, {"policy_version": new_version}
-
     def availability(self, params):
         restaurant_id = params.get("restaurant_id")
         date_text = params.get("date")
         party_text = params.get("party_size")
+        explain = params.get("explain")
 
         if not restaurant_id:
             raise ApiError(422, "validation_failed")
@@ -379,7 +355,6 @@ class Service:
         party_size = int(party_text)
         if party_size < 1:
             raise ApiError(422, "validation_failed")
-        explain = params.get("explain")
         if explain is not None and explain != "true":
             raise ApiError(422, "validation_failed")
 
@@ -387,15 +362,132 @@ class Service:
             rest = self.state["restaurants"].get(restaurant_id)
             if rest is None:
                 raise ApiError(404, "not_found")
+            terms = self._select_terms(rest, target)
             reservations = list(self.state["reservations"].values())
+            return self._availability(rest, terms, target, party_size,
+                                      reservations, explain is not None)
 
-        return self._availability(rest, target, party_size, reservations, explain)
+    # ------------------------------------------------------------- policies
+    def _select_terms(self, rest, day):
+        """Terms of the policy applying to a local start date."""
+        day_text = day.isoformat()
+        best = None
+        for policy in self.state["policies"].get(rest["id"], []):
+            if policy["effective_from"] > day_text:
+                continue
+            if best is None or (policy["effective_from"], policy["policy_version"]) > (
+                    best["effective_from"], best["policy_version"]):
+                best = policy
+        if best is None:
+            return _base_terms(rest)
+        return _policy_terms(
+            best["policy_version"], best["slot_minutes"],
+            best["reservation_duration_minutes"],
+            best["cancellation_cutoff_minutes"],
+            best["opening_hours"], best["capacities"],
+        )
 
     @staticmethod
-    def _opening_entry(rest, day):
+    def _validate_policy(rest, body):
+        def bad():
+            raise ApiError(422, "validation_failed")
+
+        for field in POLICY_FIELDS:
+            if field not in body:
+                bad()
+
+        effective_from = body["effective_from"]
+        if not isinstance(effective_from, str) or not DATE_RE.match(effective_from):
+            bad()
+        try:
+            date_cls.fromisoformat(effective_from)
+        except ValueError:
+            bad()
+
+        def int_in(value, low, high):
+            if isinstance(value, bool) or not isinstance(value, int):
+                bad()
+            if value < low or value > high:
+                bad()
+            return value
+
+        slot = int_in(body["slot_minutes"], 1, 1440)
+        duration = int_in(body["reservation_duration_minutes"], 1, 1440)
+        cutoff = int_in(body["cancellation_cutoff_minutes"], 0, 10080)
+
+        hours_raw = body["opening_hours"]
+        if not isinstance(hours_raw, list):
+            bad()
+        hours = []
+        seen_days = set()
+        for entry in hours_raw:
+            if not isinstance(entry, dict):
+                bad()
+            weekday = entry.get("weekday")
+            if not isinstance(weekday, str) or weekday not in WEEKDAY_INDEX:
+                bad()
+            if weekday in seen_days:
+                bad()
+            seen_days.add(weekday)
+            try:
+                opens = _parse_hhmm(entry.get("opens"))
+                closes = _parse_hhmm(entry.get("closes"))
+            except ValueError:
+                bad()
+            if closes <= opens:
+                bad()
+            hours.append({"weekday": weekday, "opens": entry["opens"],
+                          "closes": entry["closes"]})
+
+        caps_raw = body["capacities"]
+        if not isinstance(caps_raw, dict):
+            bad()
+        table_ids = [t["id"] for t in rest["tables"]]
+        if set(caps_raw.keys()) != set(table_ids):
+            bad()
+        capacities = {tid: int_in(caps_raw[tid], 1, 100) for tid in table_ids}
+
+        return {
+            "effective_from": effective_from,
+            "slot_minutes": slot,
+            "reservation_duration_minutes": duration,
+            "cancellation_cutoff_minutes": cutoff,
+            "opening_hours": hours,
+            "capacities": capacities,
+        }
+
+    def create_restaurant_policy(self, user_id, key, restaurant_id, body):
+        path = f"/restaurants/{restaurant_id}/policies"
+        return self._idempotent(
+            user_id, path, key, body,
+            lambda: self._policy_locked(user_id, restaurant_id, body))
+
+    def _policy_locked(self, user_id, restaurant_id, body):
+        rest = self.state["restaurants"].get(restaurant_id)
+        if rest is None:
+            raise ApiError(404, "not_found")
+        if user_id not in rest.get("manager_user_ids", []):
+            raise ApiError(403, "forbidden")
+        policy = self._validate_policy(rest, body)
+        store = self.state["policies"].setdefault(restaurant_id, [])
+        policy["policy_version"] = len(store) + 1
+        store.append(policy)
+        self._bump_restaurant(restaurant_id)
+        return 201, copy.deepcopy(policy)
+
+    def list_restaurant_policies(self, restaurant_id):
+        with self.lock:
+            if restaurant_id not in self.state["restaurants"]:
+                raise ApiError(404, "not_found")
+            return {"policies": copy.deepcopy(
+                self.state["policies"].get(restaurant_id, []))}
+
+    # --------------------------------------------------------- availability
+    @staticmethod
+    def _opening_entry(terms, day):
         weekday = day.weekday()
         return next(
-            (h for h in rest["opening_hours"]
+            (h for h in terms["opening_hours"]
              if WEEKDAY_INDEX[h["weekday"]] == weekday),
             None,
         )
@@ -408,12 +500,12 @@ class Service:
         return resolve_local_pushing_forward(closes_naive, rest["timezone"])
 
     @staticmethod
-    def _slot_violation(rest, minutes, end_utc, opens, closes, closes_utc):
+    def _slot_violation(terms, minutes, end_utc, opens, closes, closes_utc):
         if minutes < opens or minutes >= closes:
             return "outside_opening_hours"
         if end_utc > closes_utc:
             return "outside_opening_hours"
-        if (minutes - opens) % rest["slot_minutes"] != 0:
+        if (minutes - opens) % terms["slot_minutes"] != 0:
             return "not_on_slot_grid"
         return None
 
@@ -426,19 +518,9 @@ class Service:
                 return False
         return True
 
-    def _availability(self, rest, target, party_size, reservations, explain=None):
+    def _availability(self, rest, terms, target, party_size, reservations, explain):
         tz = rest["timezone"]
-        # Select policy for the given date
-        from datetime import date as date_cls
-        policy = _select_policy(rest["id"], target, self.state["policy_store"])
-        if policy is not None:
-            slot_minutes = policy["slot_minutes"]
-            res_duration = policy["reservation_duration_minutes"]
-        else:
-            slot_minutes = rest["slot_minutes"]
-            res_duration = rest["reservation_duration_minutes"]
-
-        entry = self._opening_entry(rest, target)
+        entry = self._opening_entry(terms, target)
         if entry is None:
             return {
                 "restaurant_id": rest["id"],
@@ -449,8 +531,9 @@ class Service:
 
         opens = _parse_hhmm(entry["opens"])
         closes = _parse_hhmm(entry["closes"])
-        slot = slot_minutes
-        duration = res_duration
+        slot = terms["slot_minutes"]
+        duration = terms["reservation_duration_minutes"]
+        capacities = terms["capacities"]
         closes_utc = self._closing_instant(rest, target, closes)
 
         confirmed = [
@@ -458,7 +541,6 @@ class Service:
             if r["status"] == "confirmed" and r["restaurant_id"] == rest["id"]
         ]
         combinable = rest.get("combinable", [])
-        tables_by_id = {t["id"]: t for t in rest["tables"]}
 
         slots = []
         minutes = opens
@@ -470,32 +552,34 @@ class Service:
             if start_utc is not None:
                 end_utc = start_utc + timedelta(minutes=duration)
                 if self._slot_violation(
-                        rest, minutes, end_utc, opens, closes, closes_utc) is None:
+                        terms, minutes, end_utc, opens, closes, closes_utc) is None:
                     start_ts = start_utc.timestamp()
                     end_ts = end_utc.timestamp()
                     available = []
                     options = []
+                    explanation = []
                     for table in rest["tables"]:
-                        if table["capacity"] < party_size:
-                            continue
-                        if not self._table_is_free(
-                                confirmed, table["id"], start_ts, end_ts):
-                            continue
-                        available.append(table["id"])
-                        options.append({
-                            "rule": "capacity",
-                            "holds": table["capacity"] >= party_size,
-                        })
-                        options.append({
-                            "rule": "no_overlap",
-                            "holds": self._table_is_free(
-                                confirmed, table["id"], start_ts, end_ts),
-                        })
-                    # Add combinable pairs with rules
+                        tid = table["id"]
+                        fits = capacities[tid] >= party_size
+                        free = self._table_is_free(confirmed, tid, start_ts, end_ts)
+                        if fits and free:
+                            available.append(tid)
+                            options.append({
+                                "table_ids": [tid],
+                                "capacity": capacities[tid],
+                            })
+                        if explain:
+                            explanation.append({
+                                "table_id": tid,
+                                "policy_version": terms["policy_version"],
+                                "available": fits and free,
+                                "rules": [
+                                    {"rule": "capacity", "holds": fits},
+                                    {"rule": "no_overlap", "holds": free},
+                                ],
+                            })
                     for pair in combinable:
-                        capacity = sum(
-                            tables_by_id[pid]["capacity"] for pid in pair
-                        )
+                        capacity = sum(capacities[pid] for pid in pair)
                         if capacity < party_size:
                             continue
                         if all(self._table_is_free(confirmed, pid, start_ts, end_ts)
@@ -503,34 +587,16 @@ class Service:
                             options.append({
                                 "table_ids": list(pair),
                                 "capacity": capacity,
-                                "rules": [
-                                    {"rule": "capacity", "holds": capacity >= party_size},
-                                    {"rule": "no_overlap", "holds": True},
-                                ],
                             })
-                    # Build explain data if requested
-                    explain_data = None
-                    if explain:
-                        explain_data = []
-                        for tbl_id in available:
-                            tbl = tables_by_id[tbl_id]
-                            explain_data.append({
-                                "table_id": tbl_id,
-                                "policy_version": policy["policy_version"] if policy else 0,
-                                "available": True,
-                                "rules": [
-                                    {"rule": "capacity", "holds": tbl["capacity"] >= party_size},
-                                    {"rule": "no_overlap", "holds": self._table_is_free(
-                                        confirmed, tbl_id, start_ts, end_ts)},
-                                ],
-                            })
-                    slots.append({
+                    item = {
                         "starts_at_local": f"{target.isoformat()}T{minutes // 60:02d}:{minutes % 60:02d}",
                         "starts_at": render_local(start_utc, tz),
                         "available_table_ids": available,
                         "available_options": options,
-                        "explain": explain_data,
-                    })
+                    }
+                    if explain:
+                        item["explain"] = explanation
+                    slots.append(item)
             minutes += slot
         return {
             "restaurant_id": rest["id"],
@@ -576,22 +642,37 @@ class Service:
 
     # ------------------------------------------------------------ reservation
     def create_reservation(self, user_id, key, body):
-        canonical = canonical_json(body)
-        with self.lock:
-            receipt_key = (user_id, RESERVATION_PATH, key)
-            receipt = self.state["receipts"].get(receipt_key)
-            if receipt is not None:
-                if receipt["canonical"] == canonical:
-                    return 200, copy.deepcopy(receipt["response"])
-                raise ApiError(409, "idempotency_key_reuse")
+        return self._idempotent(
+            user_id, RESERVATION_PATH, key, body,
+            lambda: self._create_locked(user_id, body))
 
-            status, payload = self._create_locked(user_id, body)
-            self.state["receipts"][receipt_key] = {
-                "canonical": canonical,
-                "status": status,
-                "response": copy.deepcopy(payload),
-            }
-            return status, payload
+    def _occupied(self, info, ignore=()):
+        for rec in self.state["reservations"].values():
+            if rec["reference"] in ignore:
+                continue
+            if (rec["status"] == "confirmed"
+                    and rec["restaurant_id"] == info["restaurant_id"]
+                    and set(_reservation_table_ids(rec)) & set(info["table_ids"])
+                    and _overlaps(info["_start"], info["_end"],
+                                  rec["_start"], rec["_end"])):
+                return True
+        return False
+
+    def _new_record(self, user_id, info):
+        rec = {
+            "id": self._new_reservation_id(),
+            "reference": self._new_reference(),
+            "user_id": user_id,
+            "status": "confirmed",
+            "created_at": _now_iso(),
+            "revision": 1,
+            "history": [],
+            **info,
+        }
+        _append_history(rec, "created", _created_changes(rec), at=rec["created_at"])
+        self.state["reservations"][rec["reference"]] = rec
+        self.state["reservation_ids"].add(rec["id"])
+        return rec
 
     def _create_locked(self, user_id, body):
         restaurant_id, table_ids, starts_at_local, party_size = self._create_fields(body)
@@ -599,37 +680,10 @@ class Service:
         if rest is None:
             raise ApiError(404, "not_found")
         info = self._resolve_booking(rest, table_ids, starts_at_local, party_size)
-        for rec in self.state["reservations"].values():
-            if (rec["status"] == "confirmed"
-                    and rec["restaurant_id"] == restaurant_id
-                    and set(_reservation_table_ids(rec)) & set(info["table_ids"])
-                    and _overlaps(info["_start"], info["_end"],
-                                  rec["_start"], rec["_end"])):
-                raise ApiError(409, "table_unavailable")
-
-        # Initialize history with created entry
-        created_at = _now_iso()
-        rec = {
-            "id": self._new_reservation_id(),
-            "reference": self._new_reference(),
-            "user_id": user_id,
-            "status": "confirmed",
-            "created_at": created_at,
-            "revision": info.get("revision", 1),
-            "accepted_terms": info.get("accepted_terms", {}),
-            "history": [
-                {
-                    "seq": 1,
-                    "at": created_at,
-                    "event": "created",
-                    "changes": ["table_id", "starts_at_local", "party_size"],
-                    "revision": info.get("revision", 1),
-                    "accepted_terms": info.get("accepted_terms", {}),
-                }
-            ],
-        }
-        self.state["reservations"][rec["reference"]] = rec
-        self.state["reservation_ids"].add(rec["id"])
+        if self._occupied(info):
+            raise ApiError(409, "table_unavailable")
+        rec = self._new_record(user_id, info)
+        self._bump_restaurant(restaurant_id)
         return 201, _public(rec)
 
     def _create_fields(self, body):
@@ -648,7 +702,7 @@ class Service:
         if not LOCAL_RE.match(starts_at_local):
             raise ApiError(422, "validation_failed")
         try:
-            datetime.strptime(starts_at_local, "%Y-%m-%dT%H:%M")
+            datetime.strptime(starts_at_local, LOCAL_FMT)
         except ValueError:
             raise ApiError(422, "validation_failed")
         if isinstance(party_size, bool) or not isinstance(party_size, int):
@@ -659,10 +713,22 @@ class Service:
         table_ids = self._parse_selection_body(body, None)
         return restaurant_id, table_ids, starts_at_local, party_size
 
+    @staticmethod
+    def _declared_order(rest, table_ids):
+        """Pairs in declared combination order; anything else unchanged."""
+        ids = list(table_ids)
+        if len(ids) == 2:
+            target = frozenset(ids)
+            declared = next(
+                (pair for pair in rest.get("combinable", [])
+                 if frozenset(pair) == target),
+                None,
+            )
+            if declared is not None:
+                return list(declared)
+        return ids
+
     def _resolve_booking(self, rest, table_ids, starts_at_local, party_size):
-        import json as _json
-        from datetime import date as date_cls
-        
         tables_by_id = {t["id"]: t for t in rest["tables"]}
         for table_id in table_ids:
             if table_id not in tables_by_id:
@@ -680,49 +746,31 @@ class Service:
                 raise ApiError(422, "combination_not_allowed")
             table_ids = list(declared)
 
-        naive = datetime.strptime(starts_at_local, "%Y-%m-%dT%H:%M")
+        naive = datetime.strptime(starts_at_local, LOCAL_FMT)
         start_utc = resolve_local(naive, rest["timezone"])
         if start_utc is None:
             raise ApiError(422, "invalid_local_time")
 
-        entry = self._opening_entry(rest, naive)
+        terms = self._select_terms(rest, naive.date())
+        entry = self._opening_entry(terms, naive)
         if entry is None:
             raise ApiError(422, "outside_opening_hours")
         opens = _parse_hhmm(entry["opens"])
         closes = _parse_hhmm(entry["closes"])
-        duration = rest["reservation_duration_minutes"]
+        duration = terms["reservation_duration_minutes"]
         minutes = naive.hour * 60 + naive.minute
         end_utc = start_utc + timedelta(minutes=duration)
         closes_utc = self._closing_instant(rest, naive, closes)
         violation = self._slot_violation(
-            rest, minutes, end_utc, opens, closes, closes_utc
+            terms, minutes, end_utc, opens, closes, closes_utc
         )
         if violation is not None:
             raise ApiError(422, violation)
 
-        capacity = sum(tables_by_id[table_id]["capacity"] for table_id in table_ids)
+        capacity = sum(terms["capacities"][table_id] for table_id in table_ids)
         if party_size > capacity:
             raise ApiError(422, "party_exceeds_capacity")
 
-        # Select policy for the booking's local start date
-        policy = _select_policy(rest["id"], naive.date(), self.state["policy_store"])
-        if policy is None:
-            # Fall back to policy 0 (fixture)
-            policy = {"policy_version": 0, "slot_minutes": rest["slot_minutes"],
-                      "reservation_duration_minutes": rest["reservation_duration_minutes"],
-                      "cancellation_cutoff_minutes": rest.get("cancellation_cutoff_minutes", 0),
-                      "opening_hours": rest.get("opening_hours", []),
-                      "capacities": {t["id"]: t["capacity"] for t in rest["tables"]}}
-        
-        accepted_terms = {
-            "policy_version": policy["policy_version"],
-            "slot_minutes": policy["slot_minutes"],
-            "reservation_duration_minutes": policy["reservation_duration_minutes"],
-            "cancellation_cutoff_minutes": policy["cancellation_cutoff_minutes"],
-            "opening_hours": policy["opening_hours"],
-            "capacities": policy["capacities"],
-        }
-        
         info = {
             "restaurant_id": rest["id"],
             "table_ids": list(table_ids),
@@ -730,10 +778,9 @@ class Service:
             "starts_at_local": starts_at_local,
             "starts_at": render_local(start_utc, rest["timezone"]),
             "ends_at": render_local(end_utc, rest["timezone"]),
+            "accepted_terms": terms,
             "_start": start_utc.timestamp(),
             "_end": end_utc.timestamp(),
-            "revision": 1,
-            "accepted_terms": accepted_terms,
         }
         if len(table_ids) == 1:
             info["table_id"] = table_ids[0]
@@ -753,6 +800,68 @@ class Service:
                 raise ApiError(404, "not_found")
             return _public(rec)
 
+
+    def _owned(self, user_id, reference):
+        rec = self.state["reservations"].get(reference)
+        if rec is None or user_id is None or rec["user_id"] != user_id:
+            raise ApiError(404, "not_found")
+        return rec
+
+    def get_history(self, user_id, reference):
+        with self.lock:
+            rec = self._owned(user_id, reference)
+            return {
+                "reference": rec["reference"],
+                "entries": copy.deepcopy(rec["history"]),
+            }
+
+    def get_decision(self, user_id, reference):
+        with self.lock:
+            rec = self._owned(user_id, reference)
+            return {
+                "reference": rec["reference"],
+                "revision": rec["revision"],
+                "accepted_terms": copy.deepcopy(rec["accepted_terms"]),
+            }
+
+    # --------------------------------------------------- series bookkeeping
+    def _touch_series(self, rec, exception):
+        series_id = rec.get("series_id")
+        if series_id is None:
+            return
+        series = self.state["series"][series_id]
+        series["revision"] += 1
+        if exception:
+            series["occurrences"][rec["series_index"]]["exception"] = True
+
+    @staticmethod
+    def _check_expected_revision(source, rec):
+        if "expected_revision" not in source:
+            return
+        value = source["expected_revision"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ApiError(422, "validation_failed")
+        if value != rec["revision"]:
+            raise ApiError(409, "stale_revision")
+
+    def _apply_change(self, rec, info):
+        old_ids = list(_reservation_table_ids(rec))
+        old_local = rec["starts_at_local"]
+        old_party = rec["party_size"]
+        rec.pop("table_id", None)
+        rec.update(info)
+        rec["revision"] += 1
+        changes = _changed_changes(
+            old_ids, old_local, old_party,
+            list(_reservation_table_ids(rec)),
+            rec["starts_at_local"], rec["party_size"])
+        _append_history(rec, "changed", changes)
+
+    def _is_noop(self, rest, rec, table_ids, starts_at_local, party_size):
+        return (self._declared_order(rest, table_ids) == list(_reservation_table_ids(rec))
+                and starts_at_local == rec["starts_at_local"]
+                and party_size == rec["party_size"])
+
     def cancel_reservation(self, user_id, reference):
         with self.lock:
             rec = self.state["reservations"].get(reference)
@@ -760,38 +869,16 @@ class Service:
                 raise ApiError(404, "not_found")
             if rec["status"] == "cancelled":
                 return _public(rec)
-            rest = self.state["restaurants"][rec["restaurant_id"]]
-            if self._cutoff_passed(rec, rest):
+            if self._cutoff_passed(rec):
                 raise ApiError(409, "cutoff_passed")
             rec["status"] = "cancelled"
-            rec["revision"] = rec.get("revision", 1) + 1
-            
-            # Track cancellation in history
-            max_seq = 0
-            for existing_rec in self.state["reservations"].values():
-                if "history" in existing_rec:
-                    entries = existing_rec["history"]
-                    if entries:
-                        max_seq = max(max_seq, entries[-1]["seq"])
-            
-            new_seq = max_seq + 1
-            new_entry = {
-                "seq": new_seq,
-                "at": _now_iso(),
-                "event": "cancelled",
-                "changes": [],
-                "revision": rec.get("revision", 1),
-                "accepted_terms": rec.get("accepted_terms", {}),
-            }
-            if "history" not in rec:
-                rec["history"] = []
-            rec["history"].append(new_entry)
-            
+            rec["revision"] += 1
+            _append_history(rec, "cancelled", [])
+            self._bump_restaurant(rec["restaurant_id"])
+            self._touch_series(rec, exception=False)
             return _public(rec)
 
     def patch_reservation(self, user_id, reference, body):
-        import json as _json
-        
         with self.lock:
             rec = self.state["reservations"].get(reference)
             if rec is None or rec["user_id"] != user_id:
@@ -799,92 +886,25 @@ class Service:
             if rec["status"] == "cancelled":
                 raise ApiError(409, "reservation_cancelled")
             rest = self.state["restaurants"][rec["restaurant_id"]]
-            if self._cutoff_passed(rec, rest):
+            self._check_expected_revision(body, rec)
+            if self._cutoff_passed(rec):
                 raise ApiError(409, "cutoff_passed")
-            
-            # Handle expected_revision
-            expected_revision = body.get("expected_revision")
-            if expected_revision is not None:
-                if isinstance(expected_revision, bool) or not isinstance(expected_revision, int):
-                    raise ApiError(422, "validation_failed")
-                if expected_revision <= 0:
-                    raise ApiError(422, "validation_failed")
-                if expected_revision != rec["revision"]:
-                    raise ApiError(409, "stale_revision")
-            
+
             self._check_provided_types(body)
             table_ids = self._parse_selection_body(
                 body, _reservation_table_ids(rec))
             starts_at_local = body.get("starts_at_local", rec["starts_at_local"])
             party_size = body.get("party_size", rec["party_size"])
             self._check_semantic_fields(starts_at_local, party_size)
-            
-            # Check if this is a no-op (no fields changing)
-            fields_changing = False
-            if "starts_at_local" in body and body["starts_at_local"] != rec["starts_at_local"]:
-                fields_changing = True
-            if "party_size" in body and body["party_size"] != rec["party_size"]:
-                fields_changing = True
-            if "table_ids" in body or "table_id" in body:
-                fields_changing = True
-            
-            if not fields_changing:
-                # No-op PATCH: no entry in history, return original response
+            if self._is_noop(rest, rec, table_ids, starts_at_local, party_size):
                 return _public(rec)
-            
             info = self._resolve_booking(rest, table_ids, starts_at_local, party_size)
-            
-            # Update revision
-            rec["revision"] = rec.get("revision", 1) + 1
-            
-            # Update accepted_terms if the start date changed (new policy applies)
-            if "starts_at_local" in body:
-                rec["accepted_terms"] = info.get("accepted_terms", rec["accepted_terms"])
-            
-            # Check for table conflicts
-            for other in self.state["reservations"].values():
-                if other is rec:
-                    continue
-                if (other["status"] == "confirmed"
-                        and other["restaurant_id"] == info["restaurant_id"]
-                        and set(_reservation_table_ids(other)) & set(info["table_ids"])
-                        and _overlaps(info["_start"], info["_end"],
-                                      other["_start"], other["_end"])):
-                    raise ApiError(409, "table_unavailable")
-            
-            # Track changes in reservation history
-            changed_fields = []
-            if "starts_at_local" in body and body["starts_at_local"] != rec.get("starts_at_local"):
-                changed_fields.append("starts_at_local")
-            if "party_size" in body and body["party_size"] != rec.get("party_size"):
-                changed_fields.append("party_size")
-            if "table_ids" in body or "table_id" in body:
-                changed_fields.append("table_ids")
-            
-            if changed_fields:
-                # Get the current max seq
-                max_seq = 0
-                for existing_rec in self.state["reservations"].values():
-                    if "history" in existing_rec:
-                        entries = existing_rec["history"]
-                        if entries:
-                            max_seq = max(max_seq, entries[-1]["seq"])
-                
-                new_seq = max_seq + 1
-                new_entry = {
-                    "seq": new_seq,
-                    "at": _now_iso(),
-                    "event": "changed",
-                    "changes": changed_fields,
-                    "revision": rec.get("revision", 1) + 1,
-                    "accepted_terms": info.get("accepted_terms", rec.get("accepted_terms", {})),
-                }
-                if "history" not in rec:
-                    rec["history"] = []
-                rec["history"].append(new_entry)
-            
-            rec.pop("table_id", None)
-            rec.update(info)
+            if self._occupied(info, ignore=(rec["reference"],)):
+                raise ApiError(409, "table_unavailable")
+
+            self._apply_change(rec, info)
+            self._bump_restaurant(rec["restaurant_id"])
+            self._touch_series(rec, exception=True)
             return _public(rec)
 
     def _check_provided_types(self, body):
@@ -915,28 +935,15 @@ class Service:
         if isinstance(party_size, bool) or not isinstance(party_size, int) or party_size < 1:
             raise ApiError(422, "validation_failed")
 
-    def _cutoff_passed(self, rec, rest):
-        cutoff = rest.get("cancellation_cutoff_minutes", 0)
+    def _cutoff_passed(self, rec):
+        cutoff = rec["accepted_terms"]["cancellation_cutoff_minutes"]
         return time.time() >= rec["_start"] - cutoff * 60
 
     # ------------------------------------------------------------- moves
     def moves(self, user_id, key, body):
-        canonical = canonical_json(body)
-        with self.lock:
-            receipt_key = (user_id, MOVES_PATH, key)
-            receipt = self.state["receipts"].get(receipt_key)
-            if receipt is not None:
-                if receipt["canonical"] == canonical:
-                    return 200, copy.deepcopy(receipt["response"])
-                raise ApiError(409, "idempotency_key_reuse")
-
-            status, payload = self._moves_locked(user_id, body)
-            self.state["receipts"][receipt_key] = {
-                "canonical": canonical,
-                "status": status,
-                "response": copy.deepcopy(payload),
-            }
-            return status, payload
+        return self._idempotent(
+            user_id, MOVES_PATH, key, body,
+            lambda: self._moves_locked(user_id, body))
 
     def _moves_locked(self, user_id, body):
         moves = body.get("moves")
@@ -967,11 +974,12 @@ class Service:
         rest = self.state["restaurants"][next(iter(restaurant_ids))]
 
         listed = set(references)
-        infos = []
+        infos = []  # None marks an unchanged (no-op) booking
         for rec, move in zip(records, moves):
             if rec["status"] == "cancelled":
                 raise ApiError(409, "reservation_cancelled")
-            if self._cutoff_passed(rec, rest):
+            self._check_expected_revision(move, rec)
+            if self._cutoff_passed(rec):
                 raise ApiError(409, "cutoff_passed")
 
             self._check_provided_types(move)
@@ -980,35 +988,130 @@ class Service:
             starts_at_local = move.get("starts_at_local", rec["starts_at_local"])
             party_size = move.get("party_size", rec["party_size"])
             self._check_semantic_fields(starts_at_local, party_size)
-            infos.append(self._resolve_booking(rest, table_ids,
-                                               starts_at_local, party_size))
+            if self._is_noop(rest, rec, table_ids, starts_at_local, party_size):
+                infos.append(None)
+            else:
+                infos.append(self._resolve_booking(
+                    rest, table_ids, starts_at_local, party_size))
 
-        for i in range(len(infos)):
-            for j in range(i + 1, len(infos)):
-                a, b = infos[i], infos[j]
+        resulting = []
+        for rec, info in zip(records, infos):
+            if info is None:
+                resulting.append({
+                    "table_ids": list(_reservation_table_ids(rec)),
+                    "_start": rec["_start"], "_end": rec["_end"],
+                })
+            else:
+                resulting.append(info)
+        for i in range(len(resulting)):
+            for j in range(i + 1, len(resulting)):
+                a, b = resulting[i], resulting[j]
                 if (set(a["table_ids"]) & set(b["table_ids"])
                         and _overlaps(a["_start"], a["_end"],
                                       b["_start"], b["_end"])):
                     raise ApiError(409, "table_unavailable")
 
         for info in infos:
-            for other in self.state["reservations"].values():
-                if other["reference"] in listed:
-                    continue
-                if (other["status"] == "confirmed"
-                        and other["restaurant_id"] == info["restaurant_id"]
-                        and set(_reservation_table_ids(other)) & set(info["table_ids"])
-                        and _overlaps(info["_start"], info["_end"],
-                                      other["_start"], other["_end"])):
-                    raise ApiError(409, "table_unavailable")
+            if info is not None and self._occupied(info, ignore=listed):
+                raise ApiError(409, "table_unavailable")
 
+        touched_series = set()
+        changed = False
         for rec, info in zip(records, infos):
-            rec.pop("table_id", None)
-            rec.update(info)
+            if info is None:
+                continue
+            changed = True
+            self._apply_change(rec, info)
+            series_id = rec.get("series_id")
+            if series_id is not None:
+                self.state["series"][series_id]["occurrences"][
+                    rec["series_index"]]["exception"] = True
+                touched_series.add(series_id)
+        for series_id in touched_series:
+            self.state["series"][series_id]["revision"] += 1
+        if changed:
+            self._bump_restaurant(rest["id"])
 
         return 201, {"reservations": [_public(rec) for rec in records]}
 
-    # ------------------------------------------------------- reset / export
+    # ------------------------------------------------------------- series
+    def create_series(self, user_id, key, body):
+        return self._idempotent(
+            user_id, SERIES_PATH, key, body,
+            lambda: self._series_locked(user_id, body))
+
+    def _series_locked(self, user_id, body):
+        if "anchor_reference" not in body:
+            raise ApiError(422, "validation_failed")
+        reference = body["anchor_reference"]
+        if not isinstance(reference, str):
+            raise ApiError(400, "malformed_request")
+        for field, low, high in (("count", 2, 12), ("interval_weeks", 1, 4)):
+            value = body.get(field)
+            if (isinstance(value, bool) or not isinstance(value, int)
+                    or value < low or value > high):
+                raise ApiError(422, "validation_failed")
+        count = body["count"]
+        interval = body["interval_weeks"]
+
+        anchor = self.state["reservations"].get(reference)
+        if anchor is None or anchor["user_id"] != user_id:
+            raise ApiError(404, "not_found")
+        if anchor["status"] == "cancelled":
+            raise ApiError(409, "reservation_cancelled")
+        if anchor.get("series_id") is not None:
+            raise ApiError(409, "already_in_series")
+        if self._cutoff_passed(anchor):
+            raise ApiError(409, "cutoff_passed")
+
+        rest = self.state["restaurants"][anchor["restaurant_id"]]
+        base = datetime.strptime(anchor["starts_at_local"], LOCAL_FMT)
+        table_ids = list(_reservation_table_ids(anchor))
+        infos = []
+        for index in range(1, count):
+            try:
+                local = (base + timedelta(days=7 * interval * index)).strftime(LOCAL_FMT)
+            except OverflowError:
+                raise ApiError(422, "validation_failed")
+            info = self._resolve_booking(rest, table_ids, local, anchor["party_size"])
+            if self._occupied(info):
+                raise ApiError(409, "table_unavailable")
+            for other in infos:
+                if (set(other["table_ids"]) & set(info["table_ids"])
+                        and _overlaps(info["_start"], info["_end"],
+                                      other["_start"], other["_end"])):
+                    raise ApiError(409, "table_unavailable")
+            infos.append(info)
+
+        series_id = self._new_series_id()
+        occurrences = [{"index": 0, "reference": anchor["reference"],
+                        "exception": False}]
+        anchor["series_id"] = series_id
+        anchor["series_index"] = 0
+        for index, info in enumerate(infos, start=1):
+            rec = self._new_record(user_id, info)
+            rec["series_id"] = series_id
+            rec["series_index"] = index
+            occurrences.append({"index": index, "reference": rec["reference"],
+                                "exception": False})
+        series = {
+            "id": series_id,
+            "user_id": user_id,
+            "interval_weeks": interval,
+            "revision": 1,
+            "occurrences": occurrences,
+        }
+        self.state["series"][series_id] = series
+        self._bump_restaurant(rest["id"])
+        return 201, _series_public(series, self.state["reservations"])
+
+    def get_series(self, user_id, series_id):
+        with self.lock:
+            series = self.state["series"].get(series_id)
+            if series is None or user_id is None or series["user_id"] != user_id:
+                raise ApiError(404, "not_found")
+            return _series_public(series, self.state["reservations"])
+
     def reset(self, fixture):
         if not isinstance(fixture, dict):
             raise ApiError(400, "malformed_request")
@@ -1019,6 +1122,8 @@ class Service:
         with self.lock:
             self.state = candidate
 
+    # ------------------------------------------------------- reset
+    # ------------------------------------------------------- reset / export
     def export_document(self):
         with self.lock:
             state = {
@@ -1051,6 +1156,9 @@ class Service:
                     }
                     for key, receipt in self.state["receipts"].items()
                 ],
+                "policies": copy.deepcopy(self.state["policies"]),
+                "restaurant_revisions": dict(self.state["restaurant_revision"]),
+                "series": [copy.deepcopy(s) for s in self.state["series"].values()],
             }
             return {
                 "track": "tablekeeper",
@@ -1073,9 +1181,15 @@ class Service:
             "starts_at": rec["starts_at"],
             "ends_at": rec["ends_at"],
             "created_at": rec["created_at"],
+            "revision": rec["revision"],
+            "accepted_terms": copy.deepcopy(rec["accepted_terms"]),
+            "history": copy.deepcopy(rec["history"]),
         }
         if len(table_ids) == 1:
             payload["table_id"] = table_ids[0]
+        if rec.get("series_id") is not None:
+            payload["series_id"] = rec["series_id"]
+            payload["series_index"] = rec["series_index"]
         return payload
 
     def import_document(self, document):
@@ -1137,7 +1251,9 @@ class Service:
             "reservations": reservations,
             "reservation_ids": reservation_ids,
             "receipts": {},
-            "policy_store": {},
+            "policies": {},
+            "restaurant_revision": {rid: 0 for rid in restaurants},
+            "series": {},
         }
 
     def _build_from_export(self, state):
@@ -1236,6 +1352,86 @@ class Service:
                 "response": copy.deepcopy(response),
             }
 
+        policies = {}
+        policies_raw = state.get("policies", {})
+        if not isinstance(policies_raw, dict):
+            _invalid()
+        for rid, items in policies_raw.items():
+            if rid not in restaurants or not isinstance(items, list):
+                _invalid()
+            stored = []
+            for position, raw in enumerate(items, start=1):
+                if not isinstance(raw, dict):
+                    _invalid()
+                try:
+                    policy = self._validate_policy(restaurants[rid], raw)
+                except ApiError:
+                    _invalid()
+                if raw.get("policy_version") != position:
+                    _invalid()
+                policy["policy_version"] = position
+                stored.append(policy)
+            policies[rid] = stored
+
+        revisions = {rid: 0 for rid in restaurants}
+        revisions_raw = state.get("restaurant_revisions", {})
+        if not isinstance(revisions_raw, dict):
+            _invalid()
+        for rid, value in revisions_raw.items():
+            if rid not in restaurants or isinstance(value, bool) \
+                    or not isinstance(value, int) or value < 0:
+                _invalid()
+            revisions[rid] = value
+
+        series = {}
+        series_raw = state.get("series", [])
+        if not isinstance(series_raw, list):
+            _invalid()
+        for raw in series_raw:
+            if not isinstance(raw, dict):
+                _invalid()
+            series_id = raw.get("id")
+            owner = raw.get("user_id")
+            interval = raw.get("interval_weeks")
+            revision = raw.get("revision")
+            occ_raw = raw.get("occurrences")
+            if not isinstance(series_id, str) or not series_id or series_id in series:
+                _invalid()
+            if not isinstance(owner, str) or owner not in users:
+                _invalid()
+            for number in (interval, revision):
+                if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+                    _invalid()
+            if not isinstance(occ_raw, list) or not occ_raw:
+                _invalid()
+            occurrences = []
+            for position, occ in enumerate(occ_raw):
+                if not isinstance(occ, dict):
+                    _invalid()
+                reference = occ.get("reference")
+                exception = occ.get("exception")
+                if occ.get("index") != position or isinstance(occ.get("index"), bool):
+                    _invalid()
+                if not isinstance(reference, str) or reference not in reservations:
+                    _invalid()
+                if not isinstance(exception, bool):
+                    _invalid()
+                rec = reservations[reference]
+                rec["series_id"] = series_id
+                rec["series_index"] = position
+                occurrences.append({"index": position, "reference": reference,
+                                    "exception": exception})
+            series[series_id] = {
+                "id": series_id, "user_id": owner, "interval_weeks": interval,
+                "revision": revision, "occurrences": occurrences,
+            }
+        for rec in reservations.values():
+            sid = rec.get("series_id")
+            if sid is not None and (sid not in series
+                                    or series[sid]["occurrences"][rec["series_index"]]
+                                    ["reference"] != rec["reference"]):
+                _invalid()
+
         return {
             "users": users,
             "by_email": by_email,
@@ -1245,7 +1441,9 @@ class Service:
             "reservations": reservations,
             "reservation_ids": reservation_ids,
             "receipts": receipts,
-            "policy_store": {},
+            "policies": policies,
+            "restaurant_revision": revisions,
+            "series": series,
         }
 
     @staticmethod
@@ -1354,6 +1552,10 @@ class Service:
             seen_pairs.add(key)
             combinable.append([first, second])
 
+        managers = raw.get("manager_user_ids", [])
+        if not isinstance(managers, list) or not all(isinstance(m, str) for m in managers):
+            _invalid()
+
         rest = dict(raw)
         rest["opening_hours"] = hours
         rest["tables"] = tables
@@ -1410,13 +1612,14 @@ class Service:
         if not isinstance(restaurant_id, str) or restaurant_id not in restaurants:
             _invalid()
         rest = restaurants[restaurant_id]
-        table_ids = cls._parse_reservation_tables(raw, rest)
+        table_ids = cls._declared_order(
+            rest, cls._parse_reservation_tables(raw, rest))
         if isinstance(party_size, bool) or not isinstance(party_size, int) or party_size < 1:
             _invalid()
         if not isinstance(starts_at_local, str) or not LOCAL_RE.match(starts_at_local):
             _invalid()
         try:
-            naive = datetime.strptime(starts_at_local, "%Y-%m-%dT%H:%M")
+            naive = datetime.strptime(starts_at_local, LOCAL_FMT)
         except ValueError:
             _invalid()
         start_utc = resolve_local(naive, rest["timezone"])
@@ -1441,12 +1644,52 @@ class Service:
             "starts_at": render_local(start_utc, rest["timezone"]),
             "ends_at": render_local(end_utc, rest["timezone"]),
             "created_at": created_at,
+            "revision": 1,
+            "accepted_terms": _base_terms(rest),
+            "history": [],
             "_start": start_utc.timestamp(),
             "_end": end_utc.timestamp(),
         }
         if len(table_ids) == 1:
             rec["table_id"] = table_ids[0]
+        _append_history(rec, "created", _created_changes(rec), at=created_at)
         return rec
+
+    @staticmethod
+    def _valid_terms(terms):
+        if not isinstance(terms, dict):
+            _invalid()
+        for field in TERMS_KEYS:
+            if field not in terms:
+                _invalid()
+        version = terms["policy_version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+            _invalid()
+        if not isinstance(terms["opening_hours"], list):
+            _invalid()
+        if not isinstance(terms["capacities"], dict):
+            _invalid()
+        return copy.deepcopy({field: terms[field] for field in TERMS_KEYS})
+
+    @staticmethod
+    def _valid_history(entries):
+        if not isinstance(entries, list) or not entries:
+            _invalid()
+        for position, entry in enumerate(entries, start=1):
+            if not isinstance(entry, dict) or entry.get("seq") != position:
+                _invalid()
+            if entry.get("event") not in HISTORY_EVENTS:
+                _invalid()
+            if not isinstance(entry.get("at"), str):
+                _invalid()
+            if not isinstance(entry.get("changes"), list):
+                _invalid()
+            revision = entry.get("revision")
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                _invalid()
+            if not isinstance(entry.get("accepted_terms"), dict):
+                _invalid()
+        return copy.deepcopy(entries)
 
     @classmethod
     def _parse_reservation_export(cls, raw, restaurants, users):
@@ -1468,6 +1711,16 @@ class Service:
         rec["ends_at"] = ends_at
         rec["_start"] = start_dt.timestamp()
         rec["_end"] = end_dt.timestamp()
+
+        revision = raw.get("revision")
+        if revision is not None:
+            if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+                _invalid()
+            rec["revision"] = revision
+        if raw.get("accepted_terms") is not None:
+            rec["accepted_terms"] = cls._valid_terms(raw["accepted_terms"])
+        if raw.get("history") is not None:
+            rec["history"] = cls._valid_history(raw["history"])
         return rec
 
     # ------------------------------------------------------------- ids
@@ -1489,166 +1742,9 @@ class Service:
             if candidate not in self.state["reservations"]:
                 return candidate
 
-    def create_series(self, user_id, key, body):
-        import json as _json
-        
-        # Idempotency check
-        canonical = _json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        with self.lock:
-            receipt_key = (user_id, "series", canonical[:200])
-            receipt = self.state["receipts"].get(receipt_key)
-            if receipt is not None:
-                if receipt["canonical"] == canonical:
-                    return 200, copy.deepcopy(receipt["response"])
-                raise ApiError(409, "idempotency_key_reuse")
-        
-        # Validate required fields
-        if "anchor_reference" not in body or "count" not in body or "interval_weeks" not in body:
-            raise ApiError(422, "validation_failed")
-        
-        anchor_reference = body["anchor_reference"]
-        count = body["count"]
-        interval_weeks = body["interval_weeks"]
-        
-        if not isinstance(anchor_reference, str):
-            raise ApiError(400, "malformed_request")
-        if not isinstance(count, int) or isinstance(count, bool) or count < 2 or count > 12:
-            raise ApiError(422, "validation_failed")
-        if not isinstance(interval_weeks, int) or isinstance(interval_weeks, bool) or interval_weeks < 1 or interval_weeks > 4:
-            raise ApiError(422, "validation_failed")
-        
-        # Find the anchor reservation
-        with self.lock:
-            anchor_rec = None
-            for rec in self.state["reservations"].values():
-                if rec["reference"] == anchor_reference:
-                    anchor_rec = rec
-                    break
-            
-            if anchor_rec is None:
-                raise ApiError(404, "not_found")
-            
-            if anchor_rec["status"] == "cancelled":
-                raise ApiError(409, "reservation_cancelled")
-            
-            # Check cutoff
-            rest = self.state["restaurants"][anchor_rec["restaurant_id"]]
-            cutoff = rest.get("cancellation_cutoff_minutes", 0)
-            if _time.time() >= anchor_rec["_start"] - cutoff * 60:
-                raise ApiError(409, "cutoff_passed")
-            
-            # Check owner
-            user = self.state["users"][user_id]
-            if anchor_rec["user_id"] != user_id:
-                raise ApiError(404, "not_found")
-        
-        # Generate occurrences
-        from datetime import timedelta as _timedelta
-        from datetime import date as _date
-        
-        anchor_date = _date.fromisoformat(anchor_rec["starts_at_local"][:10])
-        anchor_time_parts = anchor_rec["starts_at_local"][11:16]
-        anchor_hours, anchor_minutes = int(anchor_time_parts[:2]), int(anchor_time_parts[3:5])
-        
-        occurrences = []
-        for i in range(count):
-            occ_date = anchor_date + _timedelta(weeks=interval_weeks * i)
-            # Same local time
-            naive = _date(occ_date.year, occ_date.month, occ_date.day)
-            # We need to resolve the local time with DST rules
-            from zoneinfo import ZoneInfo
-            tz = ZoneInfo(rest["timezone"])
-            # Try to resolve the anchor's local time on the new date
-            anchor_naive = _date(anchor_date.year, anchor_date.month, anchor_date.day)
-            # Actually, we need to compute the occurrence time
-            # The occurrence has the same local clock time as the anchor
-            occ_start_local = f"{occ_date.isoformat()}T{anchor_hours:02d}:{anchor_minutes:02d}"
-            
-            # Validate the local time exists
-            from datetime import datetime as _datetime
-            try:
-                occ_dt = _datetime.strptime(occ_start_local, "%Y-%m-%dT%H:%M")
-            except ValueError:
-                # Invalid local time - all-or-nothing failure
-                return 422, {"error": "invalid_local_time"}
-            
-            # Resolve to UTC
-            occ_utc = mod_service.resolve_local(occ_dt, rest["timezone"])  # This won't work
-            
-            # For now, create a basic occurrence
-            # We'll need to handle this more carefully
-            occ_table_ids = anchor_rec.get("table_ids", [anchor_rec.get("table_id")])
-            if len(occ_table_ids) == 1:
-                occ_table_ids = [occ_table_ids[0]]
-            
-            # Check capacity and availability for this occurrence
-            # ... (complex logic needed)
-            
-            # For now, create a placeholder reservation
-            from uuid import uuid4
-            occ_reference = "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") for _ in range(8))
-            
-            occ_rec = {
-                "id": "res_" + uuid4().hex,
-                "reference": occ_reference,
-                "user_id": user_id,
-                "status": "confirmed",
-                "restaurant_id": anchor_rec["restaurant_id"],
-                "table_ids": occ_table_ids,
-                "party_size": anchor_rec["party_size"],
-                "starts_at_local": occ_start_local,
-                "starts_at": "",  # Will be filled in
-                "ends_at": "",    # Will be filled in
-                "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                "_start": 0,
-                "_end": 0,
-            }
-            
-            self.state["reservations"][occ_rec["reference"]] = occ_rec
-            occurrences.append({
-                "index": i,
-                "reference": occ_reference,
-                "exception": False,
-                "reservation": {
-                    "reference": occ_reference,
-                    "reservation_id": occ_rec["id"],
-                    "restaurant_id": occ_rec["restaurant_id"],
-                    "table_ids": occ_table_ids,
-                    "party_size": occ_rec["party_size"],
-                    "status": "confirmed",
-                    "starts_at_local": occ_start_local,
-                    "starts_at": "",
-                    "ends_at": "",
-                }
-            })
-        
-        series_id = "series_" + uuid4().hex
-        series_data = {
-            "series_id": series_id,
-            "revision": 1,
-            "interval_weeks": interval_weeks,
-            "occurrences": occurrences,
-        }
-        
-        # Idempotency receipt
-        with self.lock:
-            self.state["receipts"][receipt_key] = {
-                "canonical": canonical,
-                "status": 201,
-                "response": series_data,
-            }
-        
-        return 201, series_data
-    
-    def get_series(self, user_id, series_id):
-        with self.lock:
-            # Find the series - we need to track series somewhere
-            # For now, search through reservations
-            for rec in self.state["reservations"].values():
-                if rec.get("reference", "").startswith(series_id[:6]):
-                    # This is an occurrence, find the series it belongs to
-                    # ... need series tracking
-                    pass
-        
-        raise ApiError(404, "not_found")
+    def _new_series_id(self):
+        while True:
+            candidate = "ser_" + uuid.uuid4().hex
+            if candidate not in self.state["series"]:
+                return candidate
 

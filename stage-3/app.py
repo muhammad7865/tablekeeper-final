@@ -1,4 +1,4 @@
-"""Tablekeeper Stage 2 HTTP server.
+"""Tablekeeper Stage 3 HTTP server.
 
 Pure standard library: ThreadingHTTPServer + JSON, plus a small static file
 handler that serves the browser UI and its assets from inside the image.
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,9 @@ from service import ApiError, Service
 
 SERVICE = Service()
 
+POLICIES_RE = re.compile(r"^/restaurants/([^/]+)/policies$")
+SERIES_RE = re.compile(r"^/series/([^/]+)$")
+
 STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 
 SCREEN_ROUTES = {
@@ -27,8 +31,6 @@ SCREEN_ROUTES = {
     "/login": "index.html",
     "/lookup": "index.html",
 }
-
-POLICIES_PATH = "/restaurants/{restaurant_id}/policies"
 
 STATIC_TYPES = {
     "app.css": "text/css; charset=utf-8",
@@ -120,6 +122,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(401, "unauthenticated")
         return user_id
 
+    def _optional_user(self):
+        """Caller id, or None when unauthenticated (owner-only 404 routes)."""
+        try:
+            return self._auth_user()
+        except ApiError:
+            return None
+
     def _idempotency_key(self):
         key = self.headers.get("Idempotency-Key")
         if key is None or key == "":
@@ -174,22 +183,6 @@ class Handler(BaseHTTPRequestHandler):
             content_type = STATIC_TYPES.get(name)
             if content_type is None or name not in ASSETS or not ASSETS[name]:
                 raise ApiError(404, "not_found")
-        
-        if method == "POST" and path == "/series":
-            user_id = self._auth_user()
-            key = self._idempotency_key()
-            body = self._json_object()
-            status, payload = SERVICE.create_series(user_id, key, body)
-            return self._send(status, payload)
-
-        if path.startswith("/series/"):
-            series_id = unquote(path[len("/series/"):])
-            if not series_id or "/" in series_id:
-                raise ApiError(404, "not_found")
-            if method == "GET":
-                user_id = self._auth_user()
-                return self._send(200, SERVICE.get_series(user_id, series_id))
-            raise ApiError(404, "not_found")
             return self._send_asset(200, content_type, ASSETS[name])
 
         if method in ("GET", "HEAD") and path == "/favicon.ico":
@@ -222,35 +215,30 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/restaurants":
             return self._send(200, SERVICE.list_restaurants())
 
+        match = POLICIES_RE.match(path)
+        if match and method in ("GET", "POST"):
+            restaurant_id = unquote(match.group(1))
+            if method == "GET":
+                return self._send(200, SERVICE.list_restaurant_policies(restaurant_id))
+            user_id = self._auth_user()
+            key = self._idempotency_key()
+            body = self._json_object()
+            status, payload = SERVICE.create_restaurant_policy(
+                user_id, key, restaurant_id, body)
+            return self._send(status, payload)
+
         if method == "GET" and path.startswith("/restaurants/"):
             restaurant_id = unquote(path[len("/restaurants/"):])
             if not restaurant_id or "/" in restaurant_id:
                 raise ApiError(404, "not_found")
             return self._send(200, SERVICE.get_restaurant(restaurant_id))
 
-        if method == "GET" and path == POLICIES_PATH:
-            # /restaurants/{restaurant_id}/policies
-            restaurant_id = unquote(path[len("/restaurants/"):])
-            if "/" in restaurant_id or not restaurant_id:
-                raise ApiError(404, "not_found")
-            return self._send(200, SERVICE.list_restaurant_policies(restaurant_id))
-
-        if method == "POST" and path == POLICIES_PATH:
-            # /restaurants/{restaurant_id}/policies
-            user_id = self._auth_user()
-            key = self._idempotency_key()
-            restaurant_id = unquote(path[len("/restaurants/"):])
-            if "/" in restaurant_id or not restaurant_id:
-                raise ApiError(404, "not_found")
-            body = self._json_object()
-            status, payload = SERVICE.create_restaurant_policy(user_id, key, restaurant_id, body)
-            return self._send(status, payload)
-
         if method == "GET" and path == "/availability":
             params = {
                 "restaurant_id": _first(query, "restaurant_id"),
                 "date": _first(query, "date"),
                 "party_size": _first(query, "party_size"),
+                "explain": _first(query, "explain"),
             }
             return self._send(200, SERVICE.availability(params))
 
@@ -260,6 +248,22 @@ class Handler(BaseHTTPRequestHandler):
             body = self._json_object()
             status, payload = SERVICE.moves(user_id, key, body)
             return self._send(status, payload)
+
+        if path == "/series":
+            if method != "POST":
+                raise ApiError(404, "not_found")
+            user_id = self._auth_user()
+            key = self._idempotency_key()
+            body = self._json_object()
+            status, payload = SERVICE.create_series(user_id, key, body)
+            return self._send(status, payload)
+
+        match = SERIES_RE.match(path)
+        if match:
+            if method != "GET":
+                raise ApiError(404, "not_found")
+            series_id = unquote(match.group(1))
+            return self._send(200, SERVICE.get_series(self._optional_user(), series_id))
 
         if path == "/reservations":
             if method == "GET":
@@ -275,6 +279,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/reservations/"):
             rest = path[len("/reservations/"):]
+            for suffix, handler in (("/history", SERVICE.get_history),
+                                    ("/decision", SERVICE.get_decision)):
+                if rest.endswith(suffix):
+                    reference = unquote(rest[: -len(suffix)])
+                    if method != "GET" or not reference or "/" in reference:
+                        raise ApiError(404, "not_found")
+                    return self._send(200, handler(self._optional_user(), reference))
+
             if rest.endswith("/cancel"):
                 reference = unquote(rest[: -len("/cancel")])
                 if not reference or "/" in reference:
