@@ -1,0 +1,37 @@
+{
+  "kind": "layered",
+  "title": "Tablekeeper Stage 2 — API + browser UI in one container",
+  "layers": [
+    { "id": "clients", "title": "Clients", "items": [
+      { "id": "browser", "label": "Browser (Playwright / diners)" },
+      { "id": "api_client", "label": "API clients (harness)" }
+    ] },
+    { "id": "ui", "title": "Browser UI (static, served by the service, no CDN)", "items": [
+      { "id": "ui_shell", "label": "index.html + app.css + app.js (routes /, /signup, /login, /lookup)" },
+      { "id": "ui_session", "label": "Session: token + display name in localStorage" },
+      { "id": "ui_search", "label": "Search grid with latest-request-wins sequencing" },
+      { "id": "ui_booking", "label": "Booking form: idempotency key per unchanged form, uncertain/error/retry states" }
+    ] },
+    { "id": "http_layer", "title": "HTTP layer (ThreadingHTTPServer, 0.0.0.0:$PORT)", "items": [
+      { "id": "router", "label": "Router: HTML screen routes, static assets, JSON API" },
+      { "id": "auth_mw", "label": "Bearer token auth" },
+      { "id": "idem_mw", "label": "Idempotency resolver (user, path, key)" }
+    ] },
+    { "id": "domain", "title": "Domain logic", "items": [
+      { "id": "time_svc", "label": "Local time / DST (unchanged from stage 1)" },
+      { "id": "avail_svc", "label": "Availability: available_table_ids + available_options (singles, declared pairs)" },
+      { "id": "booking_svc", "label": "Create / cancel / amend / moves over table sets (1 or 2 tables)" },
+      { "id": "snapshot_svc", "label": "Reset / export / import incl. stage-1 export migration" }
+    ] },
+    { "id": "state", "title": "State (in-memory, one global lock for reads and writes)", "items": [
+      { "id": "store", "label": "Store: users, tokens, restaurants (+combinable), reservations (table_ids), receipts" }
+    ] }
+  ],
+  "flows": [
+    { "from": "browser", "to": "ui", "label": "loads HTML/CSS/JS" },
+    { "from": "ui", "to": "http_layer", "label": "fetch JSON API (same origin)" },
+    { "from": "api_client", "to": "http_layer", "label": "HTTP/1.1 JSON" },
+    { "from": "http_layer", "to": "domain", "label": "validated request" },
+    { "from": "domain", "to": "state", "label": "linearizable read/write under lock" }
+  ]
+}

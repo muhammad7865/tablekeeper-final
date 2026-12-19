@@ -1,152 +1,149 @@
-# Tablekeeper — Stage 2 design brief and implementation plan
+# Tablekeeper — Stage 3 design brief and implementation plan
 
-Owner: coordinator. Authoritative spec: `C:\Users\Orbit\Desktop\dark-factory-wearedevs\tablekeeper\spec\stage-2.md`
-(identical to the room file `stage-2.md`); stage-1 spec `...\spec\stage-1.md` still applies in full.
-Result repo: `C:\Users\Orbit\Desktop\tablekeeper-final`. Output folder: `stage-2\` (new).
-Stage 1 plan archived at `docs/stage-1-plan.md`. Accepted Stage 1: `stage-1/` at `fd2e487` — **frozen, do not modify**.
+Owner: coordinator. Authoritative spec: `C:\Users\Orbit\Desktop\dark-factory-wearedevs\tablekeeper\spec\stage-3.md`
+(identical to the room file `stage-3.md`); `stage-1.md` and `stage-2.md` still apply in full.
+Result repo: `C:\Users\Orbit\Desktop\tablekeeper-final`. Output folder: `stage-3\` (new).
+Frozen accepted stages: `stage-1/` (fd2e487) and `stage-2/` (accepted at ce8028e). Earlier plans: `docs/`.
+Shipped stage-3 tests are only ~11% of the graded suite — the spec is the contract.
 
 ## 1. Approach
 
-`stage-2/` starts as a plain copy of the accepted `stage-1/` (no `.git`), then is extended. Same stack
-(Python 3.12 stdlib + vendored `tzdata`), same single global lock, same Dockerfile shape. The service
-additionally serves a static browser UI (HTML/CSS/JS files inside the image; no CDN, no web fonts from
-the network, no build step needed).
+`stage-3/` = copy of accepted `stage-2/` (no `.git`, no `__pycache__`), extended. Same stack, same single
+global lock, same UI (no new screens). Work in three checkpoints, each committed and tested:
+
+- **A — policies, terms, revisions, explain, history, decision**
+- **B — recurring series**
+- **C — moves under policies, combined-table history, import of stage-1/2/3 exports, concurrency**
 
 ## 2. Architecture decisions
 
 | # | Decision | Reason |
 |---|---|---|
-| AD8 | Copy `stage-1/` → `stage-2/` and extend; never edit `stage-1/` | Stage folders are graded separately; stage 1 is accepted. |
-| AD9 | Reservations store `table_ids` (list of 1–2); responses always include `table_ids`, plus `table_id` only when exactly one | §API of stage 2. One code path for singles and pairs. |
-| AD10 | UI = vanilla JS SPA (`static/index.html`, `app.css`, `app.js`) served for `/`, `/signup`, `/login`, `/lookup` (text/html), assets under `/static/...` | No framework/build tooling; works offline; easy to keep testids exact. |
-| AD11 | UI session = token + display name in `localStorage` | Survives navigation between routes and an export/import upgrade (tokens are preserved by import). |
-| AD12 | UI sends `table_id` (not `table_ids`) for single-table bookings; `table_ids` only for pairs | Body stays stage-1 compatible, so a stage-1-era idempotency receipt replays identically after upgrade. |
-| AD13 | Import accepts both stage-1 and stage-2 export states (migrate `table_id` → `table_ids`, missing `combinable` → `[]`); stored receipt responses are returned exactly as originally sent | §"Existing clients after an upgrade" + stage-1 §7/§10 (replay returns the original response). |
-| AD14 | Every read (GET endpoints, export) also takes the lock | §"Concurrent bookings": requirements hold at every read; linearizable. |
+| AD15 | Copy stage-2 → stage-3; never edit stage-1/ or stage-2/ | Folders graded separately; both accepted. |
+| AD16 | Per restaurant: list of policies (policy 0 = fixture rules); `select_policy(rest, local_date)` = greatest `effective_from` ≤ date, ties → greatest version | Spec "Policies and accepted terms". One function used by availability, create, amend, moves, series. |
+| AD17 | Reservation stores `revision`, `accepted_terms` (snapshot incl. `policy_version`, no `effective_from`), and `ends_at` computed from accepted duration | Publication must never change existing bookings. |
+| AD18 | History = append-only list per reservation; entries carry `seq`, `at`, `event`, `changes`, `revision`, `accepted_terms` (deep copy) | Old entries never acquire newer terms. |
+| AD19 | Internal `restaurant_revision` counter per restaurant (starts 0 at reset; +1 per successful new booking, real amendment, cancellation, policy publication, series adoption once, moves batch once); kept in export; **not** exposed by any stage-3 endpoint | Spec mentions it; stage 4 exposes it. Keeps stage 3 from implementing stage 4. |
+| AD20 | Series: `series_id`, owner, `interval_weeks`, `revision`, ordered occurrence list `{index, reference, exception}` | Spec "Recurring reservations". |
+| AD21 | Import accepts stage-1, stage-2 and stage-3 export states; missing stage-3 fields get defaults (revision 1, terms = policy 0 snapshot, history = one synthetic `created` entry, managers [], policies [], series none) | Upgrade requirement; adoption must work on imported bookings. |
 
-## 3. API checklist (additions to stage 1)
+## 3. Requirement checklist
 
-- **Fixture:** restaurant `combinable`: list of unordered pairs of distinct table ids of that restaurant
-  (absent → `[]`). Pairs only. Not transitive. Combination capacity = sum. Seeded reservations: `confirmed`
-  unless `status: "cancelled"`; may carry `table_id` or `table_ids`. `GET /restaurants/{id}` includes `combinable`.
-- **Availability:** `available_table_ids` unchanged (singles only). New `available_options`: every single
-  table and every declared pair with `capacity >= party_size` and no overlapping confirmed reservation on
-  any member; singles first in fixture order, then pairs in `combinable` order, pair `table_ids` in
-  `combinable` order; each `{table_ids, capacity}`.
-- **POST /reservations:** accepts `table_ids` (array of strings) or `table_id`. Both → 422 `validation_failed`;
-  neither → 422; `table_ids` not an array / non-string member → 400 `malformed_request`; empty → 422;
-  duplicate id → 422 `validation_failed`; more than two → 422 `combination_not_allowed`; unknown table or
-  table of another restaurant → 404; pair not declared → 422 `combination_not_allowed`; any member overlapping
-  → 409 `table_unavailable`; party > summed capacity → 422 `party_exceeds_capacity`. Keep stage-1 order for the
-  rest: idempotency before field validation; then 404 → combination → invalid_local_time →
-  outside_opening_hours → not_on_slot_grid → party_exceeds_capacity → 409.
-  Response: `table_ids` always (in request order for singles; for pairs, `combinable` order), `table_id` iff one.
-- **PATCH:** accepts `table_ids` or `table_id` (both → 422) under the same rules; overlap excludes itself.
-  Cancel frees every table in the set.
-- **Moves:** each move accepts `table_ids` (or `table_id`); no table may belong to overlapping resulting
-  bookings (check every member). All stage-1 move rules unchanged.
-- **Upgrade:** `POST /_test/import` accepts the stage-1 service's export unchanged (`track`, `format_version: 1`,
-  stage-1 `state`): users, hashes, tokens, reservations, receipts survive; previously issued tokens work;
-  replay of a stage-1 receipt (same user/path/key/body) returns 200 with the original body. Stage-2 export
-  keeps `format_version: 1`.
-- **Concurrency:** results equal some serial order; every read consistent.
+### 3.1 Availability explain
+- `explain` optional; only value `true` accepted; any other value (incl. `false`, `1`, empty) → 422.
+  Without it, response shape unchanged (no `explain` key at all).
+- With it, every slot gets `explain`: every table exactly once in fixture order, each
+  `{table_id, policy_version, available, rules:[{rule:"capacity",holds},{rule:"no_overlap",holds}]}`;
+  both rules always present in that order; `available` = both hold; available ids == `available_table_ids`.
+- Closed day → `slots: []`. Slots with no available table still appear with full explain.
+- Availability (slots, grid, duration, capacities, hours) uses the policy selected for the searched local date.
 
-## 4. UI checklist
+### 3.2 Policies
+- Fixture restaurant may have `manager_user_ids` (default []).
+- `POST /restaurants/{id}/policies`: auth (401) → idempotency key (§7 rules) → unknown restaurant 404 → non-manager 403
+  `forbidden` → validation 422 → 201 with supplied policy + `policy_version` (1,2,… per restaurant).
+  Check order between 404/403 and idempotency: keep stage-1 order (auth, key, parse, idempotency resolve, then 404, 403, 422).
+- Required fields: `effective_from` (real YYYY-MM-DD), `slot_minutes` and `reservation_duration_minutes` ints 1..1440,
+  `cancellation_cutoff_minutes` int 0..10080, `opening_hours` (stage-1 rules, no duplicate weekdays, opens<closes),
+  `capacities` with exactly the restaurant's table ids, ints 1..100. Booleans are not integers. Unknown fields ignored.
+  Invalid → 422, no version consumed. Failed writes and replays allocate no version.
+- `GET /restaurants/{id}/policies` public → `{"policies":[...]}` publication order, policy 0 omitted; 404 unknown restaurant.
+- `GET /restaurants/{id}` still returns the original fixture configuration.
 
-Screens (HTML at URL): `/` search + grid, `/signup`, `/login`, `/lookup`. Consistent header/nav on all.
-Exact `data-testid`s:
-- Auth: `signup-email`, `signup-password`, `signup-display-name`, `signup-submit`, `login-email`,
-  `login-password`, `login-submit`, `auth-error` (only present when there is an error), `current-user`
-  (every screen when signed in; contains display name), `logout-button`. Signup signs you in.
-- Search: `restaurant-select` (option values = restaurant ids), `date-input` (`YYYY-MM-DD`),
-  `party-size-input`, `search-button`, `availability-grid`, `no-slots` (instead of grid when no slots).
-  Cells `slot-{table_id}-{HH:MM}` for every table × slot with `data-available="true|false"` — true exactly
-  when the table is in that slot's `available_table_ids` for the searched party size. Combination cells
-  `slot-{t_a}+{t_b}-{HH:MM}` (combinable order) shown when the pair is available for the party size
-  (i.e. appears in `available_options`), with `data-available`. Available cell click → booking form;
-  unavailable → nothing; signed out → `auth-error` or navigate to `/login`.
-- Out-of-order searches: tag each search with an increasing sequence number; apply a response only if it
-  is the latest started search. Grid, table labels and form describe the latest search.
-- Booking form: `booking-form`, `booking-summary` (every table label + local start time),
-  `booking-party-size` (prefilled from search), `booking-submit`, `booking-error`.
-  - Idempotency key generated when the form opens; reused while restaurant/tables/time/party size are
-    unchanged; a field change → new key on next submit.
-  - 201/200 → `confirmation` (`confirmation-reference` = exact reference text, `confirmation-details` =
-    restaurant name + table label(s) + local start time, `confirmation-tables` = every table label).
-    Form stays on screen; resubmitting unchanged returns the same reference, no error, no new booking.
-  - 409 `table_unavailable` → `booking-error`, refresh availability, keep the form and inputs, no confirmation.
-  - Network failure / no response → nonempty `booking-uncertain`, no `booking-error`, no new confirmation;
-    the unchanged form retries with the same key and body; success removes uncertain/error and shows the
-    original reference. A confirmed rejection (4xx) → `booking-error`.
-  - Never fabricate a success from cached data.
-- Lookup `/lookup`: `lookup-reference-input`, `lookup-submit`, `reservation-detail`, `reservation-status`
-  (exactly `confirmed`/`cancelled`), `reservation-tables` (every table label), `reservation-cancel-button`
-  (absent once cancelled), `reservation-error` (not found, or cancel refused e.g. 409 cutoff).
-- Upgrade: signed-in browser stays signed in after import (token in localStorage); form state and pending
-  retry identity (key + body) live in page memory and survive an import between requests without reload.
-- Product quality: warm hospitality look, consistent type/spacing/colour system, obvious primary
-  actions, distinct visual states (available, unavailable, selected, loading, success, refused, uncertain),
-  human-readable restaurant/table labels (ids only where useful), combined tables read as seating
-  options ("Tables 1 + 2 · seats 6"), visible labels, visible focus, good contrast, loading/empty/error
-  states, works at 375 px wide and desktop with no horizontal page scroll (grid may scroll inside its own
-  container).
+### 3.3 Reservations: terms, revision, amendments
+- Every reservation response gains `revision` (1 at creation) and `accepted_terms`
+  `{policy_version, slot_minutes, reservation_duration_minutes, cancellation_cutoff_minutes, opening_hours, capacities}`.
+  Seeded/imported bookings: revision 1, policy 0.
+- Create validates against the policy for the booking's local start date (grid, hours, duration, capacity incl. pair sums).
+- Cancel: checks accepted cutoff vs current start; increments revision once; repeat cancel no change.
+- Real amendment: old accepted cutoff first, then validate **all** resulting fields against the policy of the resulting start date;
+  atomically replace terms + end time, revision +1. No-op amendment: still needs confirmed + editable (cutoff) booking,
+  keeps terms/end/revision, no history. Failed amendment changes nothing.
+- `expected_revision` on PATCH (optional): non-integer/bool/≤0 → 422; positive integer ≠ current → 409 `stale_revision`
+  before cutoff/validation. Concurrent amendments with the same revision: at most one real change succeeds.
+- Idempotent replays return the original response, including original revision and terms.
 
-## 5. Testing strategy
+### 3.4 History and decision
+- `GET /reservations/{reference}/history`, `GET /reservations/{reference}/decision`: owner only; anyone else **or no token** → 404.
+- Entries: `seq` from 1, +1 each; `created` lists `table_id`, `starts_at_local`, `party_size` (from null);
+  `changed` lists only changed fields in order `table_id`, `starts_at_local`, `party_size`; `cancelled` has empty changes;
+  each entry has resulting `revision` and complete `accepted_terms`. No-op PATCH → no entry; replay → no entry.
+- Pairs: creation uses `table_ids` (null → pair) instead of `table_id`; a change involving a pair uses `table_ids` with complete
+  before/after lists; set order = combinable order; a reversed input pair is the same set (not an amendment by itself).
+- Decision: `{reference, revision, accepted_terms}` also after cancellation.
 
-1. Implementer: extend `stage-2/tests/` with API tests for combinations/upgrade, plus browser tests
-   if Playwright is available (the harness venv under WSL has it), run against the built container.
-2. Harness (WSL; the Windows venv harness is broken on path/encoding):
-   `wsl bash -lc "cd /mnt/c/Users/Orbit/Desktop/dark-factory-wearedevs && PYTHONPATH=/mnt/c/Users/Orbit/Desktop/dark-factory-wearedevs/.venv-wsl/lib/python3.12/site-packages python3.12 -m harness run --track tablekeeper --repo /mnt/c/Users/Orbit/Desktop/tablekeeper-final --stage 2 --mode isolated --out /mnt/c/Users/Orbit/Desktop/band-checks/<unique>"`
-   Runs suites 1+2 against `stage-2/` (with `stage-1/` as upgrade source) and suite 3 as overshoot (should fail).
-3. Reviewer: independent spec probes (API + browser) and harness run on the exact commit; also re-run the
-   stage 1 harness to prove `stage-1/` is untouched.
+### 3.5 Series
+- `POST /series` (auth 401, idempotency key required): body `{anchor_reference, count 2..12, interval_weeks 1..4}`; bad values
+  incl. booleans → 422; unknown/other owner anchor → 404; cancelled → 409 `reservation_cancelled`; already adopted → 409
+  `already_in_series`; anchor must satisfy its accepted cutoff (→ 409 `cutoff_passed`).
+- Occurrence i: anchor local date + i×interval_weeks×7 days, same local clock time, anchor's party size and table selection;
+  each selects its own date's policy; ordinary opening/DST/grid/capacity/occupancy rules; nonexistent local time →
+  `invalid_local_time` for the whole adoption; first failing occurrence (index order) decides the error. All-or-nothing:
+  no reservations, histories, counters, receipts survive failure.
+- 201 `{series_id, revision:1, interval_weeks, occurrences:[{index, reference, exception:false, reservation:{...}}]}`;
+  occurrence 0 is the anchor unchanged (its response equals a plain GET of the anchor). Generated ones are ordinary
+  reservations (lists, occupancy, history with `created`).
+- `GET /series/{id}`: owner only, else 404 (also without token); current states.
+- Real individual PATCH of an occurrence → `exception: true` permanently, series revision +1. Cancel → series revision +1,
+  not an exception; repeat cancel nothing. Cancelling the anchor does not cancel siblings. Replays return the original response.
 
-## 6. Milestones
+### 3.6 Moves under policies
+- Each real change in `POST /reservation-moves` = PATCH semantics (old cutoff, new date's policy); optional per-move
+  `expected_revision` with PATCH rules; no-op keeps terms/history. Atomic; each changed booking +1 revision and one `changed`
+  entry; restaurant revision +1 per batch; each affected series revision +1 once; changed occurrences become exceptions.
+  Failed batch/replay changes nothing.
 
+### 3.7 Upgrade
+- Import accepts stage-1, stage-2 and stage-3 exports unchanged; tokens, references, receipts remain valid; adoption works
+  on imported bookings. Stage-3 export keeps `track:"tablekeeper", format_version:1` and includes all new state.
+
+## 4. Testing strategy
+1. Implementer: extend `stage-3/tests/test_api.py` per checkpoint; run against the built container; `node --check` on UI JS
+   if touched (UI should not need changes).
+2. Harness (WSL): `--stage 3 --mode isolated` runs suites 1–3 against `stage-3/` (stage-2 folder as upgrade source),
+   suite 4 as overshoot (should fail).
+3. Reviewer: board task, independent probes for every checklist item, imports of real stage-1 and stage-2 exports, concurrency
+   (same `expected_revision`), harness on the exact commit.
+
+## 5. Milestones
 | M | Deliverable | Owner | Accept when |
 |---|---|---|---|
-| M1 | This plan published | coordinator | published |
-| M2 | `stage-2/` API + UI + Dockerfile + RUN.md + tests, committed | implementer | commit + own tests + harness `claimed stage: 2` |
-| M3 | Independent review | reviewer | written verdict with evidence |
-| M4 | Fix loop | implementer ↔ reviewer | reviewer ACCEPT on named commit |
-| M5 | Coordinator isolated harness `--stage 2` and `--stage 1` | coordinator | both claim their stage |
+| M1 | This plan | coordinator | published |
+| M2 | Checkpoints A, B, C committed in `stage-3/` with tests | implementer | commits + pasted test output + harness `claimed stage: 3` |
+| M3 | Independent review (board task) | reviewer | verdict with evidence |
+| M4 | Fix loop | implementer ↔ reviewer | reviewer ACCEPT on a named commit |
+| M5 | Coordinator isolated `--all` | coordinator | stage-1 → 1, stage-2 → 2, stage-3 → 3 |
 
-## 7. Architecture
+## 6. Architecture
 
 ```arch
 {
   "kind": "layered",
-  "title": "Tablekeeper Stage 2 — API + browser UI in one container",
+  "title": "Tablekeeper Stage 3: policies, history, series (single container)",
   "layers": [
     { "id": "clients", "title": "Clients", "items": [
-      { "id": "browser", "label": "Browser (Playwright / diners)" },
+      { "id": "browser", "label": "Browser UI (unchanged from stage 2)" },
       { "id": "api_client", "label": "API clients (harness)" }
     ] },
-    { "id": "ui", "title": "Browser UI (static, served by the service, no CDN)", "items": [
-      { "id": "ui_shell", "label": "index.html + app.css + app.js (routes /, /signup, /login, /lookup)" },
-      { "id": "ui_session", "label": "Session: token + display name in localStorage" },
-      { "id": "ui_search", "label": "Search grid with latest-request-wins sequencing" },
-      { "id": "ui_booking", "label": "Booking form: idempotency key per unchanged form, uncertain/error/retry states" }
-    ] },
     { "id": "http_layer", "title": "HTTP layer (ThreadingHTTPServer, 0.0.0.0:$PORT)", "items": [
-      { "id": "router", "label": "Router: HTML screen routes, static assets, JSON API" },
-      { "id": "auth_mw", "label": "Bearer token auth" },
-      { "id": "idem_mw", "label": "Idempotency resolver (user, path, key)" }
+      { "id": "router", "label": "Router: screens, static, JSON API incl. /policies, /history, /decision, /series" },
+      { "id": "auth_mw", "label": "Bearer auth (history/decision/series: 404 for non-owner or no token)" },
+      { "id": "idem_mw", "label": "Idempotency: reservations, moves, policies, series" }
     ] },
     { "id": "domain", "title": "Domain logic", "items": [
-      { "id": "time_svc", "label": "Local time / DST (unchanged from stage 1)" },
-      { "id": "avail_svc", "label": "Availability: available_table_ids + available_options (singles, declared pairs)" },
-      { "id": "booking_svc", "label": "Create / cancel / amend / moves over table sets (1 or 2 tables)" },
-      { "id": "snapshot_svc", "label": "Reset / export / import incl. stage-1 export migration" }
+      { "id": "policy_svc", "label": "Policy store + selection by local start date (policy 0 = fixture)" },
+      { "id": "avail_svc", "label": "Availability + explain (capacity, no_overlap per table)" },
+      { "id": "booking_svc", "label": "Create / amend / cancel / moves with accepted_terms + revision + expected_revision" },
+      { "id": "history_svc", "label": "Per-reservation history (seq, event, changes, revision, accepted_terms)" },
+      { "id": "series_svc", "label": "Series adoption (all-or-nothing), exceptions, series revision" },
+      { "id": "snapshot_svc", "label": "Reset / export / import (stage-1, stage-2, stage-3 states)" }
     ] },
-    { "id": "state", "title": "State (in-memory, one global lock for reads and writes)", "items": [
-      { "id": "store", "label": "Store: users, tokens, restaurants (+combinable), reservations (table_ids), receipts" }
+    { "id": "state", "title": "State (in-memory, one global lock)", "items": [
+      { "id": "store", "label": "Store: users, tokens, restaurants (+managers, policies, restaurant_revision), reservations (+revision, terms), histories, series, receipts" }
     ] }
   ],
   "flows": [
-    { "from": "browser", "to": "ui", "label": "loads HTML/CSS/JS" },
-    { "from": "ui", "to": "http_layer", "label": "fetch JSON API (same origin)" },
-    { "from": "api_client", "to": "http_layer", "label": "HTTP/1.1 JSON" },
+    { "from": "clients", "to": "http_layer", "label": "HTTP/1.1 JSON + HTML" },
     { "from": "http_layer", "to": "domain", "label": "validated request" },
     { "from": "domain", "to": "state", "label": "linearizable read/write under lock" }
   ]
