@@ -25,7 +25,7 @@ Each stage is accepted at one commit, after an independent reviewer board task a
 | 1 | fd2e487 | #3 ACCEPT; an earlier review rejected 285806c (DST closing-time bug), fixed in 8740f78 and fd2e487 | s1-coord-final-01: 120/120 |
 | 2 | ce8028e | #3 ACCEPT at e46e99c; #4 ACCEPT at ce8028e (browser 54/54, API 39/39) | s2-coord-final-02 |
 | 3 | 2084b71 | #6 ACCEPT (probes 204/204, regression 135/135 and 39/39, browser 54/54) | s3-coord-final-01: stage-1/2/3 claim 1/2/3 |
-| 4 | ac6d7cb | #8 ACCEPT (probes 94/94, regression 135/135, 39/39 and 204/204, browser 54/54) | s4-coord-final-01: stage-1/2/3/4 claim 1/2/3/4; stage-4 suites 120/120, 25/25, 7/7, 6/6 |
+| 4 | 2f2af27 (supersedes ac6d7cb) | #8 ACCEPT at ac6d7cb (probes 94/94, regression 135/135, 39/39 and 204/204, browser 54/54); #10 ACCEPT at 2f2af27 (demo data at startup, demo on/off 13/13 and 12/12, demo UI 3/3, all regressions pass) | s4-coord-final-01 at ac6d7cb and s4-coord-final-03 at 2f2af27: stage-1/2/3/4 claim 1/2/3/4; stage-4 suites 120/120, 25/25, 7/7, 6/6 |
 
 For stage 4, the coordinator also cross-checked the planner. It compared the service against an exhaustive optimum on 350 random instances (`band-checks\coord-planner-check\planner_xcheck.py`) and found 0 mismatches.
 
@@ -82,7 +82,10 @@ The implementer figure covers only its tracked Claude session. Its OpenCode sess
 | 17:44 | Stage 3 accepted |
 | 18:49 | Stage 4 brief |
 | 19:06 | Stage 4 implementation |
-| ~21:45 | Stage 4 accepted |
+| ~21:45 | Stage 4 accepted (ac6d7cb) |
+| 22:4x | Demo data at startup (2f2af27), after the owner reported an empty UI |
+| 12-20 ~01:30 | WSL hung (HCS_E_CONNECTION_TIMEOUT); the owner restarted the machine |
+| 12-20 ~03:00 | 2f2af27 accepted (#10 and s4-coord-final-03) |
 
 ## Still required before submission (from `harness check`)
 
