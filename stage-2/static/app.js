@@ -551,17 +551,18 @@
           "</button></td>";
       });
       shownPairs.forEach(function (pair) {
-        var key = pair.slice().sort().join("+");
-        if (availablePairs[key]) {
-          var ids = availablePairs[key];
-          html += "<td><button type=\"button\" class=\"slot available combo\" data-testid=\"slot-\" +
-            escapeHtml(pair.join("+")) + "-" + escapeHtml(time) + "\" data-available=\"true\"" +
-            " data-table-ids=\"" + escapeHtml(JSON.stringify(ids)) + "\" data-start=\"" +
-            escapeHtml(slot.starts_at_local || "") + "\">" +
-            escapeHtml(pairLabel(pair, detail)) + "</button></td>";
-        } else {
-          html += "<td class=\"slot unavailable\" data-available=\"false\" aria-hidden=\"true\"></td>";
-        }
+        var key = pair.slice().sort().join('+');
+        var available = Boolean(availablePairs[key]);
+        var ids = available ? availablePairs[key] : pair.slice();
+        var testid = 'slot-' + pair.join('+') + '-' + time;
+        html += '<td><button type="button" class="slot ' + (available ? 'available' : 'unavailable') + ' combo"' +
+          ' data-testid="' + escapeHtml(testid) + '"' +
+          ' data-available="' + (available ? 'true' : 'false') + '"' +
+          ' data-table-ids="' + escapeHtml(JSON.stringify(ids)) + '"' +
+          ' data-start="' + escapeHtml(slot.starts_at_local || '') + '"' +
+          (available ? '' : ' aria-disabled="true" tabindex="-1"') + '>' +
+          (available ? escapeHtml(pairLabel(pair, detail)) : '<span aria-hidden="true">—</span>') +
+          '</button></td>';
       });
       html += "</tr>";
     });
