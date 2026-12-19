@@ -1,9 +1,9 @@
-# Tablekeeper Stage 2 — run
+# Tablekeeper Stage 3 — run
 
 From the repository root, build and start the API and browser UI in one command:
 
 ```sh
-docker build -t tablekeeper-stage2 stage-2 && docker run --rm -e PORT=8080 -p 8080:8080 tablekeeper-stage2
+docker build -t tablekeeper-stage3 stage-3 && docker run --rm -e PORT=8080 -p 8080:8080 tablekeeper-stage3
 ```
 
 Then open <http://127.0.0.1:8080/>.
@@ -34,17 +34,26 @@ curl -I http://127.0.0.1:8080/
 
 ## Own integration tests
 
-The tests in `stage-2/tests/` are standard-library `unittest` tests that talk to a
+The tests in `stage-3/tests/` are standard-library `unittest` tests that talk to a
 running container over HTTP. With the service running on `http://127.0.0.1:8080`:
 
 ```sh
-python stage-2/tests/test_api.py
+python stage-3/tests/test_api.py
 ```
 
 Or point them at another base URL:
 
 ```sh
-BASE_URL=http://127.0.0.1:9000 python stage-2/tests/test_api.py
+BASE_URL=http://127.0.0.1:9000 python stage-3/tests/test_api.py
 ```
 
 Run them with any Python 3.11+ interpreter (no third-party packages required).
+
+## Stage 3 additions
+
+Dated booking policies (`POST/GET /restaurants/{id}/policies`), accepted terms and
+revisions on every reservation, `expected_revision` on PATCH, availability
+`explain=true`, per-reservation `/history` and `/decision`, recurring `POST /series`
+and `GET /series/{id}`, and policy-aware `POST /reservation-moves`. Exports from
+stage-1, stage-2 and stage-3 services are accepted by `POST /_test/import`.
+Extra tests: `stage-3/tests/test_stage3.py` (same `BASE_URL` convention).
