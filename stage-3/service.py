@@ -32,6 +32,33 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
 DIGITS_RE = re.compile(r"^[0-9]+$")
 REF_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
+def _select_policy(restaurant_id, local_date, policy_store):
+    if not policy_store:
+        return None
+    store = policy_store.get(restaurant_id)
+    if not store:
+        # No policies for this restaurant; return None so caller uses restaurant defaults
+        return None
+    # policy 0 is the fixture; if no newer policy matches, fall back to None
+    best_version = None
+    best_effective_from = None
+    for version_str, policy in store.items():
+        if version_str == "0":
+            continue  # policy 0 is fixture-only, internal use
+        effective_from = policy.get("effective_from")
+        if effective_from is None:
+            continue
+        if effective_from <= local_date:
+            if best_version is None or int(version_str) > best_version or (
+                int(version_str) == best_version and effective_from > best_effective_from
+            ):
+                best_version = int(version_str)
+                best_effective_from = effective_from
+    if best_version is None:
+        return None
+    return store[str(best_version)]
+
+
 RESERVATION_PATH = "/reservations"
 MOVES_PATH = "/reservation-moves"
 
@@ -1110,6 +1137,7 @@ class Service:
             "reservations": reservations,
             "reservation_ids": reservation_ids,
             "receipts": {},
+            "policy_store": {},
         }
 
     def _build_from_export(self, state):
@@ -1217,6 +1245,7 @@ class Service:
             "reservations": reservations,
             "reservation_ids": reservation_ids,
             "receipts": receipts,
+            "policy_store": {},
         }
 
     @staticmethod
