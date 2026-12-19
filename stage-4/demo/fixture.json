@@ -1,0 +1,73 @@
+{
+  "users": [
+    {"id": "u_demo", "email": "demo@tablekeeper.test", "password": "demo-password", "display_name": "Demo Diner"},
+    {"id": "u_chef", "email": "manager@tablekeeper.test", "password": "manager-password", "display_name": "Demo Manager"}
+  ],
+  "restaurants": [
+    {
+      "id": "r_anker", "name": "Zum Anker", "timezone": "Europe/Berlin",
+      "slot_minutes": 30, "reservation_duration_minutes": 90, "cancellation_cutoff_minutes": 120,
+      "manager_user_ids": ["u_chef"],
+      "opening_hours": [
+        {"weekday": "mon", "opens": "18:00", "closes": "23:00"},
+        {"weekday": "tue", "opens": "18:00", "closes": "23:00"},
+        {"weekday": "wed", "opens": "18:00", "closes": "23:00"},
+        {"weekday": "thu", "opens": "18:00", "closes": "23:00"},
+        {"weekday": "fri", "opens": "18:00", "closes": "23:30"},
+        {"weekday": "sat", "opens": "17:00", "closes": "23:30"},
+        {"weekday": "sun", "opens": "17:00", "closes": "22:00"}
+      ],
+      "tables": [
+        {"id": "t_1", "label": "Window 1", "capacity": 2},
+        {"id": "t_2", "label": "Window 2", "capacity": 2},
+        {"id": "t_3", "label": "Corner", "capacity": 4},
+        {"id": "t_4", "label": "Long table", "capacity": 6}
+      ],
+      "combinable": [["t_1", "t_2"], ["t_2", "t_3"]]
+    },
+    {
+      "id": "r_marie", "name": "Chez Marie", "timezone": "Europe/Paris",
+      "slot_minutes": 30, "reservation_duration_minutes": 105, "cancellation_cutoff_minutes": 180,
+      "manager_user_ids": [],
+      "opening_hours": [
+        {"weekday": "tue", "opens": "19:00", "closes": "23:00"},
+        {"weekday": "wed", "opens": "19:00", "closes": "23:00"},
+        {"weekday": "thu", "opens": "19:00", "closes": "23:00"},
+        {"weekday": "fri", "opens": "19:00", "closes": "23:30"},
+        {"weekday": "sat", "opens": "19:00", "closes": "23:30"}
+      ],
+      "tables": [
+        {"id": "m_1", "label": "Terrace", "capacity": 2},
+        {"id": "m_2", "label": "Salon", "capacity": 4},
+        {"id": "m_3", "label": "Cellar", "capacity": 8}
+      ],
+      "combinable": [["m_1", "m_2"]]
+    },
+    {
+      "id": "r_trattoria", "name": "Little Italy", "timezone": "America/New_York",
+      "slot_minutes": 15, "reservation_duration_minutes": 75, "cancellation_cutoff_minutes": 60,
+      "manager_user_ids": [],
+      "opening_hours": [
+        {"weekday": "mon", "opens": "17:00", "closes": "22:00"},
+        {"weekday": "tue", "opens": "17:00", "closes": "22:00"},
+        {"weekday": "wed", "opens": "17:00", "closes": "22:00"},
+        {"weekday": "thu", "opens": "17:00", "closes": "22:00"},
+        {"weekday": "fri", "opens": "17:00", "closes": "23:00"},
+        {"weekday": "sat", "opens": "12:00", "closes": "23:00"},
+        {"weekday": "sun", "opens": "12:00", "closes": "21:00"}
+      ],
+      "tables": [
+        {"id": "i_1", "label": "Bar 1", "capacity": 2},
+        {"id": "i_2", "label": "Booth", "capacity": 4},
+        {"id": "i_3", "label": "Family table", "capacity": 6}
+      ],
+      "combinable": []
+    }
+  ],
+  "reservations": [
+    {"id": "res_demo_1", "reference": "DEMO0001", "user_id": "u_demo", "restaurant_id": "r_anker",
+     "table_id": "t_3", "party_size": 3, "days_ahead": 3, "time": "19:00"},
+    {"id": "res_demo_2", "reference": "DEMO0002", "user_id": "u_demo", "restaurant_id": "r_anker",
+     "table_ids": ["t_1", "t_2"], "party_size": 4, "days_ahead": 5, "time": "20:00"}
+  ]
+}

@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir tzdata
 
 COPY app.py service.py timeutil.py passwords.py ./
 COPY static ./static
+COPY demo ./demo
 
 ENV PORT=8080
 EXPOSE 8080

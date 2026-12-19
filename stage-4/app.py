@@ -13,6 +13,8 @@ import pathlib
 import re
 import sys
 import traceback
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -352,7 +354,39 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+DEMO_FIXTURE = pathlib.Path(__file__).resolve().parent / "demo" / "fixture.json"
+
+
+def _demo_fixture():
+    """The bundled demo fixture, with reservation dates relative to today.
+
+    Entries carry ``days_ahead`` and ``time`` instead of fixed dates so the demo
+    bookings are never in the past; those two helper fields are replaced by an
+    ordinary ``starts_at_local``.
+    """
+    fixture = json.loads(DEMO_FIXTURE.read_text(encoding="utf-8"))
+    zones = {r["id"]: r["timezone"] for r in fixture["restaurants"]}
+    for item in fixture.get("reservations", []):
+        today = datetime.now(ZoneInfo(zones[item["restaurant_id"]])).date()
+        day = today + timedelta(days=item.pop("days_ahead"))
+        item["starts_at_local"] = f"{day.isoformat()}T{item.pop('time')}"
+    return fixture
+
+
+def seed_demo():
+    """Load the demo fixture through the same path as POST /_test/reset."""
+    if os.environ.get("TABLEKEEPER_DEMO", "1").strip().lower() in ("0", "false", "off", "no"):
+        print("demo data disabled (TABLEKEEPER_DEMO=0)", flush=True)
+        return
+    try:
+        SERVICE.reset(_demo_fixture())
+        print("demo data loaded", flush=True)
+    except Exception as err:  # never fail to start because of demo data
+        print(f"demo data not loaded: {err!r}", file=sys.stderr, flush=True)
+
+
 def main():
+    seed_demo()
     port = int(os.environ.get("PORT", "8080"))
     print(f"tablekeeper listening on 0.0.0.0:{port}", flush=True)
     Server(("0.0.0.0", port), Handler).serve_forever()

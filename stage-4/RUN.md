@@ -66,3 +66,17 @@ only, idempotent, atomic). Applied closures block availability, creates, amendme
 moves and series operations. `POST /series/{series_id}/amend` re-times the eligible
 occurrences of a recurring series. Stage-1, stage-2, stage-3 and stage-4 exports are
 accepted by `POST /_test/import`. Extra tests: `stage-4/tests/test_stage4.py`.
+
+## Demo data
+
+The service starts with demo data so the UI is usable straight away: three
+restaurants (Zum Anker, Chez Marie, Little Italy) with combinable tables and two
+upcoming bookings. It is loaded from `demo/fixture.json` through the same code path
+as `POST /_test/reset`, so any reset or import replaces it completely.
+
+| Account | Email | Password |
+|---|---|---|
+| Diner | `demo@tablekeeper.test` | `demo-password` |
+| Manager of Zum Anker (policies, replans) | `manager@tablekeeper.test` | `manager-password` |
+
+Start without demo data: `docker run --rm -e PORT=8080 -e TABLEKEEPER_DEMO=0 -p 8080:8080 tablekeeper-stage4`.
