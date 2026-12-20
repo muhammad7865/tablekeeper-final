@@ -82,7 +82,7 @@ The implementer figure covers only its tracked Claude session. Its OpenCode sess
 | 17:44 | Stage 3 accepted |
 | 18:49 | Stage 4 brief |
 | 19:06 | Stage 4 implementation |
-| ~21:45 | Stage 4 accepted (ac6d7cb) |
+| ~21:45 (approximate, from the coordinator's notes; git commit time of ac6d7cb is 19:06) | Stage 4 accepted (ac6d7cb) |
 | 22:4x | Demo data at startup (2f2af27), after the owner reported an empty UI |
 | 12-20 ~01:30 | WSL hung (HCS_E_CONNECTION_TIMEOUT); the owner restarted the machine |
 | 12-20 ~03:00 | 2f2af27 accepted (#10 and s4-coord-final-03) |

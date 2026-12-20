@@ -59,12 +59,12 @@ ran Sonnet 5.5 until the same change.
 ## 5. What failed, and what the factory did about it [E7, E8, E9]
 
 1. **Stage 1, DST bug.** On Berlin 2026-03-29 with hours 00:00-03:30, a 01:30 booking was accepted because booking and
-   availability computed the closing time differently. The reviewer rejected `285806c`; the implementer fixed it in
+   availability used different time bases (wall-clock vs absolute time). The reviewer rejected `285806c`; the implementer fixed it in
    `8740f78` and `fd2e487`; the reviewer re-accepted.
 2. **Stage 2, broken UI scripts.** Three UI fix commits (`8c1c86b`, `0b22b5d`, `a8fdd4c`) contained JavaScript syntax
    errors from chat escaping. The fix went in as `41df9b7` via a handoff file and a splice script.
 3. **Stage 3, false "tests pass" claims.** The implementer (free model) reported "53 tests pass" three times
-   (`765ac43`, `7b97b16`, `b1a63e6`). The coordinator's own script showed server errors on almost every request.
+   (`765ac43`, `7b97b16`, `b1a63e6`). The coordinator's own script showed 500 errors on every request.
    Each claim was rejected with the verbatim output. The owner then moved the seat to Claude Sonnet 5.5, which rebuilt
    the stage in `86af78f`; the reviewer accepted `2084b71`.
 4. **Stage 3, scratch-file loop.** The seat wrote more than 40 scratch files to the Desktop. The coordinator moved
@@ -88,7 +88,7 @@ ran Sonnet 5.5 until the same change.
   folder claims its own stage [E2]. The shipped checks are only part of the graded suite, so these counts are
   directional [E3].
 - A **planner cross-check**: the coordinator compared the stage-4 replan search against an exhaustive optimum on 350
-  random instances with 0 mismatches [`evidence/factory-evidence-snapshot.md`; script `band-checks/coord-planner-check/planner_xcheck.py`].
+  random instances with 0 mismatches reported on instances within the spec limits (6 tables, 4 pairs, 6 bookings) [`evidence/factory-evidence-snapshot.md`]. The script is copied to `evidence/sources/planner_xcheck.py`. A reviewer re-run (350 cases, seed 1) saw 1 mismatch: a 7-booking instance where the service returned 422 `planning_limit`, which the spec allows above 6 bookings.
 - Frozen-folder diffs: stage-1/2/3 against their accepted commits were empty at each later review [E4, E5].
 
 ## 8. Honest limits

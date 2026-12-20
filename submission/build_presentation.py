@@ -103,12 +103,12 @@ SLIDES = [
             "Idempotency receipts for every write path (bookings, moves, policies, series, replans, amendments)",
             "One occupancy check used by availability, bookings, moves, series and the planner; closures use the same check",
             "Replanning is an exhaustive search ordered by moved bookings, unused seats, then option ranks; "
-            "the coordinator checked it against an exhaustive optimum on 350 random cases with 0 mismatches (E5 snapshot)",
+            "the coordinator checked it against an exhaustive optimum on 350 random cases with 0 mismatches reported on instances within the spec limits (6 tables, 4 pairs, 6 bookings); larger inputs may return 422 planning_limit by spec (E5 snapshot)",
             "Demo data loads at start through the same code as the reset endpoint; the test endpoints stay as the task requires (E19)",
         ],
         "notes": (
             "These are design facts from the plans and code: docs/stage-N-plan.md, plan.md, stage-4/service.py. "
-            "The 350-case planner cross-check is from factory-evidence-snapshot.md (script band-checks/coord-planner-check/planner_xcheck.py). "
+            "The 350-case planner cross-check is from factory-evidence-snapshot.md (script copy: evidence/sources/planner_xcheck.py; a reviewer re-run of 350 cases (seed 1) found 1 mismatch, a 422 planning_limit on a 7-booking instance, which the spec allows). "
             "Keep this slide short; the point is that the decisions are written down and were reviewed."
         ),
     },
@@ -146,10 +146,10 @@ SLIDES = [
         "title": "Bad results the factory caught",
         "kind": "bullets",
         "bullets": [
-            "Stage 1: the reviewer rejected a build where booking and availability disagreed about closing time on a daylight-saving night; "
+            "Stage 1: the reviewer rejected a build where the booking path used wall-clock time and the availability path used absolute time, so a 01:30 booking was accepted on a daylight-saving night; "
             "fixed and re-accepted (E7)",
             "Stage 3: the implementer, on a free model, said '53 tests pass' three times. The coordinator's own-server script showed server "
-            "errors on nearly every request; the tests had been running against an unrelated server already on port 8080 (E8)",
+            "500 errors on every request; the tests had been running against an unrelated server already on port 8080 (E8)",
             "Result: every claim rejected with verbatim output, the seat moved to a stronger model, the stage rebuilt and accepted; "
             "the verify-on-your-own-server script became the rule",
             "Also: broken UI JavaScript from chat escaping (stage 2) and a scratch-file loop (stage 3) (E9)",
