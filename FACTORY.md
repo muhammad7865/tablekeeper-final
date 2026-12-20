@@ -1,8 +1,6 @@
-# FACTORY (draft for the owner to edit and move to the repository root)
+# FACTORY: how this repository was built
 
-> Draft written by the implementer seat from files in this repository. The guide says the team writes
-> `FACTORY.md` itself, so the owner finalizes it. Source tags like [E10] point to
-> `submission/evidence/INDEX.md`. Anything marked **OWNER** needs a decision or a fact only the owner has.
+The team is listed in `README.md`. Source tags like [E10] point to rows in `submission/evidence/INDEX.md`.
 
 ## 1. What this factory is
 
@@ -20,12 +18,12 @@ seat works, not what the track asks for.
 | Seat | Harness / model (from `mandates/`) | Owns | Must not |
 |---|---|---|---|
 | `coordinator` | Claude / `claude-opus-5-5` | Kickoff, stage plans, delegation, board tasks, acceptance runs, incident handling | Write application code |
-| `implementer` | Claude / `Sonnet 5.5` (**OWNER:** change to the exact model id, `claude-sonnet-5-5`) | One scoped work item at a time: inspect, design, code, test, commit, hand off with evidence | Claim "tests pass" without pasted output; touch frozen stage folders |
-| `reviewer` | Claude / `Haiku 5.5` (**OWNER:** exact id `claude-haiku-5-5`) | Independent check of a named commit against the requirements; ACCEPT or REJECT with evidence | Fix the code itself |
+| `implementer` | Claude / `claude-sonnet-5-5` | One scoped work item at a time: inspect, design, code, test, commit, hand off with evidence | Claim "tests pass" without pasted output; touch frozen stage folders |
+| `reviewer` | Claude / `claude-haiku-5-5` | Independent check of a named commit against the requirements; ACCEPT or REJECT with evidence | Fix the code itself |
 
-Earlier model history of the implementer and reviewer seats is in [E5/E8]: the implementer started on a free
-OpenCode model, then another free OpenCode model, then Claude Sonnet 5.5 after the stage-3 incident; the reviewer
-ran Sonnet 5.5 until the same change.
+Model history, for the record only [E8, E12]: the implementer started on a free OpenCode model, then another free
+OpenCode model, then moved to Claude Sonnet 5.5 after the stage-3 incident; the reviewer ran Sonnet 5.5 until the
+same change and now runs Haiku 5.5. The mandates name the current models above.
 
 ## 3. How to stand it up
 
@@ -69,8 +67,15 @@ ran Sonnet 5.5 until the same change.
    the stage in `86af78f`; the reviewer accepted `2084b71`.
 4. **Stage 3, scratch-file loop.** The seat wrote more than 40 scratch files to the Desktop. The coordinator moved
    them out; the owner restarted the seat. Scratch files now go only to a named folder outside the repository.
-5. **Environment.** A WSL hang (HCS_E_CONNECTION_TIMEOUT) interrupted work on 2026-12-20; the owner restarted the
-   machine.
+5. **Environment.** A WSL hang (HCS_E_CONNECTION_TIMEOUT) interrupted work on 2026-12-20; the machine was restarted [E9].
+6. **Stage 4, `/availability` timeout (2026-12-20).** In a host-mode harness run at `3fc8f26`, stage 4 scored 5/6: the
+   first `GET /availability` of `test_available_options_lists_singles_then_pairs` hit the harness's 5 s read timeout
+   (`runs/5b2193979c0d4e5289ee4ef5180d7000`, `stage-4.log`). The implementer (task #13) read the code and ran the service
+   under `--cpus 0.2 --memory 128m`; availability stayed at 3-40 ms. The reviewer (task #14) reran the owner's command twice
+   and stage 4 passed both times, and found no code path that stalls a request for 5 s. Result: **no code defect found,
+   not reproduced, cause unproven.** Stage times in the failing run were inflated (stage 3: 45.10 s against 11.76-12.66 s
+   in passing runs), which fits a busy host, and Docker was hanging on the machine that day. This is an inference, not
+   a measured cause. No code or timeout was changed. A later combined `--all` run at `3fc8f26` passed all four folders [E20, E21].
 
 ## 6. Cost and time (measured) [E10, E11]
 
@@ -85,7 +90,8 @@ ran Sonnet 5.5 until the same change.
 - An **independent reviewer task** on the exact commit: its own probes (stage 4: 94/94, plus regressions 135/135,
   39/39, 204/204 and browser 54/54), its own isolated harness run [E4].
 - The coordinator's **isolated harness run** on the accepted commit: `--all` run `s4-coord-final-03` at `2f2af27`; every
-  folder claims its own stage [E2]. The shipped checks are only part of the graded suite, so these counts are
+  folder claims its own stage [E2]. The latest combined `--all` run (host mode, `3fc8f26`) also has every folder claiming
+  its own stage; the stage-4 folder scores 120/120, 25/25, 7/7 and 6/6 [E20]. The shipped checks are only part of the graded suite, so these counts are
   directional [E3].
 - A **planner cross-check**: the coordinator compared the stage-4 replan search against an exhaustive optimum on 350
   random instances with 0 mismatches reported on instances within the spec limits (6 tables, 4 pairs, 6 bookings) [`evidence/factory-evidence-snapshot.md`]. The script is copied to `evidence/sources/planner_xcheck.py`. A reviewer re-run (350 cases, seed 1) saw 1 mismatch: a 7-booking instance where the service returned 422 `planning_limit`, which the spec allows above 6 bookings.
@@ -95,10 +101,11 @@ ran Sonnet 5.5 until the same change.
 
 - **Not a clean dark-factory run.** The owner switched seat models twice, restarted and detached seats, edited
   mandates (`c523ce1`, `ce8028e`, `6f28589`), and approved a stronger-model recovery [E12]. The guide judges Autonomy on a
-  fresh, unsteered room; **OWNER:** decide which run to submit and say so here.
+  fresh, unsteered room, so this submission should be read as a steered run.
 - One block of stage-2 UI JavaScript (`41df9b7`) was written by the coordinator seat and applied by the implementer.
   It came from a seat in the room, not a human, but a judge may read it as outside the implementer's work.
 - Every commit in the repository carries the same git identity (`muhammad7865`), because the seats share one
-  machine configuration. **OWNER:** the guide asks for per-seat git names; confirm whether that matters for judging.
+  machine configuration, so the git history does not show which seat wrote which commit [E1].
 - Reviewer verdict for the demo-data change (`2f2af27`, task #10) exists only in the Band room, not as a file [E6].
+- The `/availability` timeout above was not reproduced, so its cause is not proven [E21].
 - The shipped checks are about 21% of the graded stage-4 suite (coordinator's stage-4 brief, section 1; about 11% for stage 3); passing them does not prove the graded result.

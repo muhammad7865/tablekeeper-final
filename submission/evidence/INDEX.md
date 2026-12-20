@@ -1,6 +1,6 @@
 # Evidence index
 
-Every claim in the deck, video script and drafts maps to a file below. Paths are relative to `submission/evidence/`
+Every claim in the deck, video guide, README and FACTORY maps to a file below. Paths are relative to `submission/evidence/`
 unless they start with `stage-`, `mandates/` or `docs/` (repo root). If a claim has no row here, it should not be in the pack.
 
 ## Claims and their proof
@@ -23,9 +23,11 @@ unless they start with `stage-`, `mandates/` or `docs/` (repo root). If a claim 
 | E14 | App screenshots (stage-4 served from a fresh start with the bundled demo data): login, signed-in home, availability grid with combination cells, booking form, confirmation, lookup, 375 px mobile | `screenshots/01-login.png` ... `screenshots/07-mobile-375.png` |
 | E15 | Manager replan preview works on a live service (the spec has no replan screen, so this is an API transcript) | `screenshots/08-replan-preview.json` |
 | E16 | A fresh start lists three demo restaurants with no reset call | `fresh-start-restaurants.json` |
-| E17 | `harness check` before the pack: only `FACTORY.md` and `room.json` were missing | `harness-check-output.txt` |
+| E17 | `harness check` before the final files were added: only `FACTORY.md` and `room.json` were missing (after the final commit it reports ok: `harness-check-final.txt`) | `harness-check-output.txt` |
 | E18 | Seat harness/model lines | `mandates/coordinator.md`, `mandates/implementer.md`, `mandates/reviewer.md` (first lines) |
 | E19 | Demo logins, run command, `TABLEKEEPER_DEMO=0` switch | `stage-4/RUN.md` |
+| E20 | Latest combined run, `harness run --all`, host mode, at `3fc8f26` (2026-12-20 13:42-13:50 UTC): all four folders claim their own stage; stage-4 folder 120/120, 25/25, 7/7, 6/6 | `harness/combined-all-01.summary.json`, `harness/combined-all-01.stage-4.report.json` |
+| E21 | Stage-4 `/availability` ReadTimeout in the owner's run (5/6 at `3fc8f26`): independent review found no code defect, not reproduced, cause unproven (likely host contention). Stage 3 took 45.10 s vs 11.76-12.66 s in passing runs | `reviews/stage-4-availability-timeout-VERDICT.md`; owner's run log `dark-factory-wearedevs/runs/5b2193979c0d4e5289ee4ef5180d7000/stage-4.log` (outside this repo) |
 
 ## How the screenshots were made
 
@@ -49,5 +51,4 @@ unless they start with `stage-`, `mandates/` or `docs/` (repo root). If a claim 
 
 ## Not in this folder
 
-- `room.json`: owner downloads it from the Band console.
 - Docker-run screenshots: not possible while the daemon was unresponsive; rerun `capture_screenshots.py` against a container if wanted.

@@ -1,0 +1,2 @@
+harness check (WSL) on the tree committed for task #15:
+ok - gates 1, 2 and the mandate part of gate 4 pass. Not checked here: gate 3 (stage-1/ builds and serves /health).
