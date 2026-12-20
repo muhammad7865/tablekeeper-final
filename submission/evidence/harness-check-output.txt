@@ -1,0 +1,13 @@
+Command (run from WSL, 2026-12-20, before any submission file existed):
+  cd /mnt/c/Users/Orbit/Desktop/dark-factory-wearedevs && PYTHONPATH=<.venv-wsl site-packages> python3.12 -m harness check /mnt/c/Users/Orbit/Desktop/tablekeeper-final --track tablekeeper
+
+Output (exit code 1):
+FACTORY.md is missing; it is where the factory is described
+room.json is missing; open the room in the Band console (Band Desktop: the room's ⋮ menu, Open in Band), choose ⋮, Download, Download full session, and save the file unchanged as room.json at the repository root
+2 problem(s)
+
+Meaning: layout, Dockerfile/RUN.md per stage, mandate Harness/Model lines and mandate genericity all passed.
+Only FACTORY.md and room.json (both owner actions) were reported.
+
+Second run, same command, after the submission/ files were added (before commit): identical output, same 2 problems
+(FACTORY.md and room.json missing). No new problem from the submission/ files, including the credential scan.

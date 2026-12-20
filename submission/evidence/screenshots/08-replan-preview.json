@@ -1,0 +1,29 @@
+{
+  "request": {
+    "table_id": "t_3",
+    "from": "2026-12-22T12:00:00Z",
+    "to": "2026-12-24T12:00:00Z"
+  },
+  "status": 201,
+  "response": {
+    "plan_id": "plan_6754bd8791334ceeb768d46a255046cb",
+    "restaurant_revision": 1,
+    "closure": {
+      "table_id": "t_3",
+      "from": "2026-12-22T12:00:00Z",
+      "to": "2026-12-24T12:00:00Z"
+    },
+    "assignments": [
+      {
+        "reference": "DEMO0001",
+        "table_ids": [
+          "t_1",
+          "t_2"
+        ],
+        "changed": true
+      }
+    ],
+    "moved_count": 1,
+    "unused_seats": 1
+  }
+}

@@ -1,0 +1,24 @@
+fef1ed6 2026-12-20 02:56 docs: evidence pack — stage 4 accepted at 2f2af27
+2f2af27 2026-12-19 22:46 feat(stage-4): demo data at startup (TABLEKEEPER_DEMO=0 disables)
+f3a570e 2026-12-19 22:03 docs: factory evidence pack (stage acceptances, incidents, costs)
+ac6d7cb 2026-12-19 19:06 feat(stage-4): closure replanning, series amend, upgrade import
+f125635 2026-12-19 18:49 docs: Stage 4 design brief; archive Stage 3 plan under docs/
+2084b71 2026-12-19 17:44 docs(stage-3): RUN.md for stage 3
+86af78f 2026-12-19 17:43 feat(stage-3): policies, explain, history, decision, series, policy-aware moves, upgrade import
+6f28589 2026-12-19 17:07 Models changed
+b1a63e6 2026-12-19 16:36 wip(stage-3): checkpoint A partial - fixed _select_policy, _build_from_fixture, _build_from_export
+7b97b16 2026-12-19 16:25 wip(stage-3): checkpoint A partial
+765ac43 2026-12-19 16:16 wip(stage-3): checkpoint A partial
+c01e543 2026-12-19 15:16 docs: Stage 3 design brief; archive Stage 2 plan under docs/
+ce8028e 2026-12-19 04:58 Model change
+41df9b7 2026-12-19 14:55 fix(stage-2): correct combination cell markup and testids
+8c1c86b 2026-12-19 04:40 UI fixes: remove uppercase transform from badge, add combo cell capacity filter and unavailable state
+e46e99c 2026-12-19 03:34 feat(stage-2): combined tables, booking UI, and stage-1 upgrade
+c523ce1 2026-12-19 03:08 Implementor opencode model changed due to ratelimit on free
+adcfdf8 2026-12-19 03:07 docs: Stage 2 design brief; archive Stage 1 plan under docs/
+fd2e487 2026-12-19 02:45 refactor(stage-1): share closing-instant rule for availability and bookings
+8740f78 2026-12-19 02:40 fix(stage-1): enforce absolute end-vs-close in booking validation
+285806c 2026-12-19 02:28 feat(stage-1): implement Tablekeeper reservations HTTP service
+3e20fb9 2026-12-19 02:05 docs: Stage 1 design brief and architecture
+c48d7ab 2026-12-18 15:50 Add autonomous software factory mandates
+0df2baf 2026-12-18 15:47 first commit
