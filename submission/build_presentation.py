@@ -22,7 +22,7 @@ SAGE = RGBColor(0xE4, 0xEB, 0xDF)
 MUTED = RGBColor(0x6B, 0x5E, 0x52)
 WHITE = RGBColor(255, 255, 255)
 
-SOURCES_COMMON = "Source tags E1..E21 are rows in submission/evidence/INDEX.md."
+SOURCES_COMMON = "Source tags E1..E22 are rows in submission/evidence/INDEX.md."
 
 TEAM = [
     "Hassan Ahmad Dar (@hassan_ahmad1), Team Leader",
@@ -85,7 +85,7 @@ SLIDES = [
         "bullets": [
             "One shared check decides if a table is free, for searching, booking, moving and closing",
             "Every booking request carries a key, so a repeated tap never makes a second booking",
-            "Everything is kept in memory by one small Python program with no third-party installs",
+            "Everything is kept in memory by one small Python program: the standard library plus a time-zone data package",
         ],
         "notes": (
             "Walk the five steps left to right. The important design idea is that there is only one place that decides whether a table "
@@ -166,8 +166,8 @@ SLIDES = [
         "kind": "table",
         "table": [
             ["Check", "Result", "Source"],
-            ["Final combined test run (commit 3fc8f26)", "All four stage folders claim their own stage", "E20"],
-            ["Stage-4 folder, four shipped suites", "120/120, 25/25, 7/7, 6/6 passed", "E20"],
+            ["Combined test runs (commits 3fc8f26 and 03fcdda)", "All four stage folders claim their own stage, both times", "E20, E22"],
+            ["Stage-4 folder, four shipped suites", "120/120, 25/25, 7/7, 6/6 passed, both times", "E20, E22"],
             ["Independent reviewer, stage 4", "Accepted: 94/94 own probes; browser 54/54", "E4"],
             ["Independent reviewer, stage 3", "Accepted: 204/204 own probes", "E5"],
         ],

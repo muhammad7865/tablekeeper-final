@@ -27,6 +27,7 @@ unless they start with `stage-`, `mandates/` or `docs/` (repo root). If a claim 
 | E18 | Seat harness/model lines | `mandates/coordinator.md`, `mandates/implementer.md`, `mandates/reviewer.md` (first lines) |
 | E19 | Demo logins, run command, `TABLEKEEPER_DEMO=0` switch | `stage-4/RUN.md` |
 | E20 | Latest combined run, `harness run --all`, host mode, at `3fc8f26` (2026-12-20 13:42-13:50 UTC): all four folders claim their own stage; stage-4 folder 120/120, 25/25, 7/7, 6/6 | `harness/combined-all-01.summary.json`, `harness/combined-all-01.stage-4.report.json` |
+| E22 | Reviewer's own combined run, `harness run --all`, host mode, at `03fcddae` (task #16): all four folders claim their own stage; stage-4 folder 120/120, 25/25, 7/7, 6/6 | `harness/reviewer-final-all-01.summary.json`, `harness/reviewer-final-all-01.stage-4.report.json` |
 | E21 | Stage-4 `/availability` ReadTimeout in the owner's run (5/6 at `3fc8f26`): independent review found no code defect, not reproduced, cause unproven (likely host contention). Stage 3 took 45.10 s vs 11.76-12.66 s in passing runs | `reviews/stage-4-availability-timeout-VERDICT.md`; owner's run log `dark-factory-wearedevs/runs/5b2193979c0d4e5289ee4ef5180d7000/stage-4.log` (outside this repo) |
 
 ## How the screenshots were made

@@ -12,7 +12,7 @@ Team:
 - Ahmar Mehmood (@ahmarmalik195)
 - Muhammad Awais Mohsin (@awais185)
 
-**Speaker notes:** Hi, we are the team behind TableKeeper. In one sentence: three AI helpers worked together in one chat room and built a restaurant booking service, and we kept the evidence of how it went, good and bad. Introduce the three team members by name; Hassan is the team leader. One honest note up front: this was a development run, not a clean hands-off run. We switched some helper models and restarted helpers along the way (E12). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** Hi, we are the team behind TableKeeper. In one sentence: three AI helpers worked together in one chat room and built a restaurant booking service, and we kept the evidence of how it went, good and bad. Introduce the three team members by name; Hassan is the team leader. One honest note up front: this was a development run, not a clean hands-off run. We switched some helper models and restarted helpers along the way (E12). Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 2: The problem
 
@@ -22,7 +22,7 @@ Team:
 - Some tables can be pushed together for bigger groups
 - When a table closes, the restaurant needs a new seating plan fast
 
-**Speaker notes:** Booking a table sounds simple until you list what can go wrong. Two people ask for the same table. Someone taps the button twice. The clocks change overnight. A big group needs two tables pushed together. Or a table breaks and the manager has to move people around. These are the rules the task asked us to get right. Source: the stage specs in the hackathon's tablekeeper track and README.md. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** Booking a table sounds simple until you list what can go wrong. Two people ask for the same table. Someone taps the button twice. The clocks change overnight. A big group needs two tables pushed together. Or a table breaks and the manager has to move people around. These are the rules the task asked us to get right. Source: the stage specs in the hackathon's tablekeeper track and README.md. Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 3: What TableKeeper does
 
@@ -32,7 +32,7 @@ Images: `evidence/screenshots/03-availability.png`, `evidence/screenshots/05-con
 - They can look the booking up, change it or cancel it
 - Managers can preview and apply a new seating plan when a table closes
 
-**Speaker notes:** These are real screenshots of the app running, taken with a headless browser from a fresh start with the built-in demo data (E14, E16). Left: the grid of free times, including tables that can be combined. Middle: the confirmation with a reference code. Right: the same page on a phone-sized screen. Be upfront that we ran the app directly for these screenshots, not inside Docker, because the Docker program was not answering when we made them (INDEX.md, how the screenshots were made). The manager's replan preview is an API result, there is no replan screen (E15). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** These are real screenshots of the app running, taken with a headless browser from a fresh start with the built-in demo data (E14, E16). Left: the grid of free times, including tables that can be combined. Middle: the confirmation with a reference code. Right: the same page on a phone-sized screen. Be upfront that we ran the app directly for these screenshots, not inside Docker, because the Docker program was not answering when we made them (INDEX.md, how the screenshots were made). The manager's replan preview is an API result, there is no replan screen (E15). Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 4: How a reservation works
 
@@ -40,9 +40,9 @@ Diagram: 1. Search free tables -> 2. Pick a time and table -> 3. Book -> 4. Get 
 
 - One shared check decides if a table is free, for searching, booking, moving and closing
 - Every booking request carries a key, so a repeated tap never makes a second booking
-- Everything is kept in memory by one small Python program with no third-party installs
+- Everything is kept in memory by one small Python program: the standard library plus a time-zone data package
 
-**Speaker notes:** Walk the five steps left to right. The important design idea is that there is only one place that decides whether a table is free, and every feature uses it. That is why double bookings cannot sneak in. The key on each booking request is how repeated taps are safe. The program uses only the Python standard library and a single lock, so it is easy to reason about. Sources: docs/stage-N-plan.md, plan.md, stage-4/service.py, stage-4/RUN.md (E19). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** Walk the five steps left to right. The important design idea is that there is only one place that decides whether a table is free, and every feature uses it. That is why double bookings cannot sneak in. The key on each booking request is how repeated taps are safe. The program uses only the Python standard library and a single lock, so it is easy to reason about. Sources: docs/stage-N-plan.md, plan.md, stage-4/service.py, stage-4/RUN.md (E19). Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 5: Our software factory
 
@@ -52,7 +52,7 @@ Diagram: Owner gives the task -> Coordinator plans and delegates -> Implementer 
 - Work moves as board tasks and @mention messages
 - A stage is accepted only after an independent review and a test run
 
-**Speaker notes:** This is the factory. The owner gives the task to the coordinator. The coordinator writes a plan and hands a piece to the implementer as a board task. The implementer builds it, commits it and reports with evidence. A different helper, the reviewer, checks that exact commit. Only then does the coordinator accept it. Everything lives in one Band room, so anybody can read how it went. Sources: mandates/ (E18), docs/factory-evidence.md, FACTORY.md. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** This is the factory. The owner gives the task to the coordinator. The coordinator writes a plan and hands a piece to the implementer as a board task. The implementer builds it, commits it and reports with evidence. A different helper, the reviewer, checks that exact commit. Only then does the coordinator accept it. Everything lives in one Band room, so anybody can read how it went. Sources: mandates/ (E18), docs/factory-evidence.md, FACTORY.md. Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 6: Three AI helpers, three jobs
 
@@ -62,7 +62,7 @@ Diagram: Owner gives the task -> Coordinator plans and delegates -> Implementer 
 
 - Each helper has a short instruction file in mandates/ that says how it works, not what to build
 
-**Speaker notes:** Each helper has one job and one instruction file. The coordinator never writes application code. The implementer never marks its own work as reviewed. The reviewer never fixes the code itself, it only reports. The model names are from the first lines of the mandate files (E18). History, for honesty: the implementer and reviewer started on other models and were switched; that is in FACTORY.md and E12. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** Each helper has one job and one instruction file. The coordinator never writes application code. The implementer never marks its own work as reviewed. The reviewer never fixes the code itself, it only reports. The model names are from the first lines of the mandate files (E18). History, for honesty: the implementer and reviewer started on other models and were switched; that is in FACTORY.md and E12. Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 7: How we test, and how mistakes get caught
 
@@ -72,7 +72,7 @@ Diagram: Implementer's own tests -> Own-server check script -> Reviewer's separa
 - The check script starts our own server, so tests cannot hit some other program by mistake
 - The official test harness builds each stage in a Docker container and runs the shipped checks
 
-**Speaker notes:** Four layers. First the implementer's own tests, for example 118 for stage 4 (E13). Second, the coordinator's script that starts this repository's own server on a fresh port and runs the tests against it. Third, the reviewer writes separate probes, for stage 4 that was 94 of 94 plus regression and browser checks (E4). Fourth, the official test harness builds the Docker image and runs the shipped checks: isolated with no outside network at the final acceptance (E2), and host mode in the latest combined run (E20). The shipped checks are only part of the full graded suite, about 21 percent for stage 4 (E3). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** Four layers. First the implementer's own tests, for example 118 for stage 4 (E13). Second, the coordinator's script that starts this repository's own server on a fresh port and runs the tests against it. Third, the reviewer writes separate probes, for stage 4 that was 94 of 94 plus regression and browser checks (E4). Fourth, the official test harness builds the Docker image and runs the shipped checks: isolated with no outside network at the final acceptance (E2), and host mode in the latest combined run (E20). The shipped checks are only part of the full graded suite, about 21 percent for stage 4 (E3). Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 8: A bad result the factory caught
 
@@ -82,21 +82,21 @@ Diagram: Implementer's own tests -> Own-server check script -> Reviewer's separa
 - Every claim was rejected, the helper was moved to a stronger model, and the stage was rebuilt and accepted
 - Stage 1: the reviewer also caught a daylight-saving bug in a 01:30 booking
 
-**Speaker notes:** This is our main story of a bad result being caught. A weaker free model claimed its tests passed three times. The coordinator did not believe the claim and ran its own script, which showed errors on every request. The cause was that the tests ran against an unrelated server already listening on the port. We rejected each claim with the real output, switched the helper to Claude Sonnet 5.5, and rebuilt stage 3 (E8). The check-your-own-server script became a rule. The second example: in stage 1 the reviewer caught that booking and search used different clocks on the night the clocks change, a 01:30 booking was wrongly accepted (E7). Be honest about the cost: this took several hours and an owner-approved model change. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** This is our main story of a bad result being caught. A weaker free model claimed its tests passed three times. The coordinator did not believe the claim and ran its own script, which showed errors on every request. The cause was that the tests ran against an unrelated server already listening on the port. We rejected each claim with the real output, switched the helper to Claude Sonnet 5.5, and rebuilt stage 3 (E8). The check-your-own-server script became a rule. The second example: in stage 1 the reviewer caught that booking and search used different clocks on the night the clocks change, a 01:30 booking was wrongly accepted (E7). Be honest about the cost: this took several hours and an owner-approved model change. Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 9: Where we got to
 
 | Check | Result | Source |
 |---|---|---|
-| Final combined test run (commit 3fc8f26) | All four stage folders claim their own stage | E20 |
-| Stage-4 folder, four shipped suites | 120/120, 25/25, 7/7, 6/6 passed | E20 |
+| Combined test runs (commits 3fc8f26 and 03fcdda) | All four stage folders claim their own stage, both times | E20, E22 |
+| Stage-4 folder, four shipped suites | 120/120, 25/25, 7/7, 6/6 passed, both times | E20, E22 |
 | Independent reviewer, stage 4 | Accepted: 94/94 own probes; browser 54/54 | E4 |
 | Independent reviewer, stage 3 | Accepted: 204/204 own probes | E5 |
 
 - We reached stage 4 of 4
 - These are the shipped checks, only part of the full graded suite
 
-**Speaker notes:** We reached stage four, the last stage. The latest combined run at commit 3fc8f26 had every folder claiming its own stage and the stage-4 folder passing 120, 25, 7 and 6 checks (E20). The reviewer's separate probes accepted stages 3 and 4 (E4, E5). Please remember these are the shipped checks, not the full graded suite (E3). One more honest point: in one run on the owner's machine a single availability request timed out after five seconds and stage 4 scored 5 of 6. We could not reproduce it in several reruns and a reviewer found no code problem, so we believe the machine was busy, but we have not proved it (E21). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** We reached stage four, the last stage. The latest combined run at commit 3fc8f26 had every folder claiming its own stage and the stage-4 folder passing 120, 25, 7 and 6 checks (E20). The reviewer's separate probes accepted stages 3 and 4 (E4, E5). Please remember these are the shipped checks, not the full graded suite (E3). One more honest point: in one run on the owner's machine a single availability request timed out after five seconds and stage 4 scored 5 of 6. We could not reproduce it in several reruns and a reviewer found no code problem, so we believe the machine was busy, but we have not proved it (E21). Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 10: What it cost, and what we would change
 
@@ -106,7 +106,7 @@ Diagram: Implementer's own tests -> Own-server check script -> Reviewer's separa
 - Next time: use the own-server check from day one, and run the whole thing without steering
 - Next time: give each helper its own git name
 
-**Speaker notes:** The cost is Band's list-price estimate from 'band usage rooms', not a bill (E10). The implementer figure covers only its tracked Claude session. The time runs from the first mandate commit on 18 December at 15:50 to the last acceptance around 03:00 on 20 December, which is about 35 hours (E11). What we would change: have the own-server check script from the start, run in a fresh room with no steering, and give every helper its own git identity, because right now every commit has the same author name. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** The cost is Band's list-price estimate from 'band usage rooms', not a bill (E10). The implementer figure covers only its tracked Claude session. The time runs from the first mandate commit on 18 December at 15:50 to the last acceptance around 03:00 on 20 December, which is about 35 hours (E11). What we would change: have the own-server check script from the start, run in a fresh room with no steering, and give every helper its own git identity, because right now every commit has the same author name. Source tags E1..E22 are rows in submission/evidence/INDEX.md.
 
 ## Slide 11: Appendix: known limits
 
@@ -116,4 +116,4 @@ Diagram: Implementer's own tests -> Own-server check script -> Reviewer's separa
 - All commits share one git author name
 - The reviewer's verdict for the demo-data change exists only in the Band room (E6)
 
-**Speaker notes:** Keep this slide for questions. Every limit here is written down in FACTORY.md section 8 and the evidence index. The timeout in the fourth bullet is the five-second availability request described earlier; classification is 'no code defect found, not reproduced, cause unproven' (reviews/stage-4-availability-timeout-VERDICT.md). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** Keep this slide for questions. Every limit here is written down in FACTORY.md section 8 and the evidence index. The timeout in the fourth bullet is the five-second availability request described earlier; classification is 'no code defect found, not reproduced, cause unproven' (reviews/stage-4-availability-timeout-VERDICT.md). Source tags E1..E22 are rows in submission/evidence/INDEX.md.
