@@ -1,7 +1,7 @@
 # implementer
 
 Harness: Claude
-Model: Sonnet 5.5
+Model: claude-sonnet-5-5
 
 # 1. Role and Objective
 

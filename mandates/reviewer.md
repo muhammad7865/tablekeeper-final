@@ -1,7 +1,7 @@
 # reviewer
 
 Harness: Claude 
-Model: Haiku 5.5
+Model: claude-haiku-5-5
 
 Verify that stage-N/ exists as its own directory with a working Dockerfile and RUN.md, builds and runs with zero outbound network calls, and does not break earlier stages.
 
