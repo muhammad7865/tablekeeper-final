@@ -40,7 +40,7 @@ Diagram: 1. Search free tables -> 2. Pick a time and table -> 3. Book -> 4. Get 
 
 - One shared check decides if a table is free, for searching, booking, moving and closing
 - Every booking request carries a key, so a repeated tap never makes a second booking
-- Everything is kept in memory by one small Python program with no extra libraries
+- Everything is kept in memory by one small Python program with no third-party installs
 
 **Speaker notes:** Walk the five steps left to right. The important design idea is that there is only one place that decides whether a table is free, and every feature uses it. That is why double bookings cannot sneak in. The key on each booking request is how repeated taps are safe. The program uses only the Python standard library and a single lock, so it is easy to reason about. Sources: docs/stage-N-plan.md, plan.md, stage-4/service.py, stage-4/RUN.md (E19). Source tags E1..E21 are rows in submission/evidence/INDEX.md.
 
@@ -102,11 +102,11 @@ Diagram: Implementer's own tests -> Own-server check script -> Reviewer's separa
 
 - About $24.28 in total at list price, 61.6 million tokens
 - Coordinator $18.41, reviewer $4.26, implementer $1.61 (tracked session only)
-- About 35 hours of wall-clock time, including the failed stage-3 attempts
+- About 35 hours of wall-clock time (E11), including the failed stage-3 attempts
 - Next time: use the own-server check from day one, and run the whole thing without steering
 - Next time: give each helper its own git name
 
-**Speaker notes:** The cost is Band's list-price estimate from 'band usage rooms', not a bill (E10). The implementer figure covers only its tracked Claude session. The time runs from the first mandate commit on 18 December at 15:50 to the last acceptance around 03:00 on 20 December (E11). What we would change: have the own-server check script from the start, run in a fresh room with no steering, and give every helper its own git identity, because right now every commit has the same author name. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
+**Speaker notes:** The cost is Band's list-price estimate from 'band usage rooms', not a bill (E10). The implementer figure covers only its tracked Claude session. The time runs from the first mandate commit on 18 December at 15:50 to the last acceptance around 03:00 on 20 December, which is about 35 hours (E11). What we would change: have the own-server check script from the start, run in a fresh room with no steering, and give every helper its own git identity, because right now every commit has the same author name. Source tags E1..E21 are rows in submission/evidence/INDEX.md.
 
 ## Slide 11: Appendix: known limits
 
